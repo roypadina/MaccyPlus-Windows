@@ -67,7 +67,8 @@ internal sealed partial class SettingsPages
                 [new PDNothing(pluginFilter.Length == 0 ? "No plugins installed yet. Browse a marketplace below to add some." : "No installed plugins match your search.")]);
 
             var addresses = pictureMarketplaces?.Select(listing => listing.Address).ToArray() ?? PluginRead(() => model.Plugins.MarketplaceAddresses);
-            var marketRows = addresses.Select(address => (UIElement)MarketplaceRow(address, indices.FirstOrDefault(index => index.Address == address))).ToList();
+            var marketRows = addresses.Select(address => (UIElement)MarketplaceRow(address, indices.FirstOrDefault(index => index.Address == address),
+                model.Plugins.RefreshProblems.GetValueOrDefault(address))).ToList();
             marketRows.Add(Buttons(
                 PluginButton("Refresh", () => _ = RefreshMarkets(), "Check for available plugins", PDGlyph.Refresh),
                 PluginButton("Add marketplace…", () => ShowSheet("Add marketplace", 470, close => MarketplaceSheet(close)), glyph: PDGlyph.Add),

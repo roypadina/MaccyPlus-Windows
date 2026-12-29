@@ -125,8 +125,8 @@ internal sealed partial class SettingsPages
     private PDPane Advanced()
     {
         var s = model.Settings.Current;
-        pause = new("Turn off", s.IgnoreEvents, on => model.SetPaused(on), "Temporarily ignore all new copies.");
-        nextCopy = new("Only the next copy", s.IgnoreEvents && s.IgnoreOnlyNextEvent, on => model.SetPaused(true, onlyNext: on));
+        pause = new("Turn off", s.IgnoreEvents, on => model.SetPaused(on),
+            "Temporarily ignore all new copies. You are likely to use it from a script and turn MaccyPlus off while copying sensitive data.");
         recordingNote = Text(model.NotRecording ?? "", PDFont.Small, PDColor.SecondaryInk, wrap: true);
         var status = new PDBlock(recordingNote);
         status.Visibility = model.NotRecording is null ? Visibility.Collapsed : Visibility.Visible;
@@ -136,11 +136,13 @@ internal sealed partial class SettingsPages
             if (!ReferenceEquals(recordingStatus, status)) return;
             recordingStatus = null;
             recordingNote = null;
-            pause = nextCopy = null;
+            pause = null;
         };
         return new(
-            new PDGroup("", pause, nextCopy, status,
-                Note("You can also click the tray icon with Alt pressed. To ignore only the next copy, click with Alt+Shift.")),
+            new PDGroup("", pause, status,
+                Script("ignoreEvents true", "# copy data", "ignoreEvents false"),
+                Note("You can also click the tray icon with Alt pressed. To ignore only the next copy, click with Alt+Shift."),
+                Script("ignoreOnlyNextEvent true", "# copy data")),
             new PDGroup("",
                 Switch("Clear history on quit", s.ClearOnQuit, (x, on) => x with { ClearOnQuit = on },
                     "Automatically remove all unpinned items before quitting the application."),
@@ -148,6 +150,12 @@ internal sealed partial class SettingsPages
                     "When enabled, clearing the history also clears the current Windows clipboard.")));
     }
 
-    private PDToggle? pause, nextCopy;
+    /// <summary>The Mac shows "defaults write"; here PowerShell and the app's own command.</summary>
+    private static PDBlock Script(params string[] lines) => new(new PDSelectable(string.Join('\n',
+        ["$maccy = \"$env:LOCALAPPDATA\\Programs\\MaccyPlus\\bin\\maccyplus.exe\"",
+            .. lines.Select(line => line[0] == '#' ? line : "& $maccy settings set " + line)]),
+        new PDFont(12, FontWeights.Normal, Mono: true), PDColor.SecondaryInk).Named("PowerShell commands"));
+
+    private PDToggle? pause;
     private PDBlock? recordingStatus;
 }

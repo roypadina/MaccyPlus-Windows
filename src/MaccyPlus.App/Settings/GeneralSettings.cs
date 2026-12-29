@@ -216,7 +216,6 @@ internal sealed partial class SettingsPages
         {
             var settings = model.Settings.Current;
             pause!.On = settings.IgnoreEvents;
-            nextCopy!.On = settings.IgnoreEvents && settings.IgnoreOnlyNextEvent;
             recordingNote.Text = model.NotRecording ?? "";
             recordingStatus.Visibility = model.NotRecording is null ? Visibility.Collapsed : Visibility.Visible;
         }

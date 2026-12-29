@@ -431,6 +431,8 @@ internal sealed partial class SettingsPages
 
     private void RulesChanged()
     {
+        if (!Pages.Dispatcher.CheckAccess()) { Pages.Dispatcher.BeginInvoke((Action)RulesChanged); return; }
+        if (disposed) return;
         if (commandDrafts.Count > 0)
         {
             var live = model.Rules.Rules.SelectMany(rule => rule.Actions)
