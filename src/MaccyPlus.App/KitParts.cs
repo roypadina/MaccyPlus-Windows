@@ -1,5 +1,9 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Security;
 using System.Windows;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using MaccyPlus.Core;
 using PadinaDesign;
 using PadinaKit;
@@ -11,27 +15,41 @@ internal sealed class KitParts : IDisposable
 {
     public const string Slug = "maccyplus-windows", Repository = "https://github.com/roypadina/MaccyPlus-Windows";
     public const string SupporterNote = "Tipped on Ko-fi? Add your Ko-fi name and your request goes to the front of my queue.";
+    private static readonly Uri TipAddress = new("https://ko-fi.com/roypadina");
     internal const int Build = 1;
     private const string Installed = "installedAt", Picks = "picks", Actions = "actions", Welcome = "didShowWelcome";
 
     private readonly AppModel model;
+    private readonly bool preview;
     private readonly KitStore store;
     private readonly DispatcherTimer hourly = new() { Interval = TimeSpan.FromHours(1) };
-    private readonly DispatcherTimer calm = new() { Interval = TimeSpan.FromSeconds(5) };
+    private readonly DispatcherTimer calm = new(DispatcherPriority.Background) { Interval = SupportRules.Wait };
     private UpdateWindow? updateWindow;
+    private DateTimeOffset? succeededAt;
     private bool disposed;
 
     public KitParts(AppModel model, bool preview, KitApp? pictureApp)
     {
         this.model = model;
+        this.preview = preview;
         App = pictureApp ?? KitApp.From(typeof(KitParts).Assembly, "MaccyPlus", Slug, Repository, model.DataFolder);
         store = preview ? new KitStore(null) : KitStore.For(App);
         Updater = new(App, store, UpdateWindow.Host(Application.Current, () => model.BusyWith ?? Cards?.Report.BusyWith, model.FinishWork, model.Quit));
-        Usage = new(App, store, Build, () => Updater.ForUsageData, KitApps.UninstallKeys, appSettings: () => UsageFacts.Settings(model));
+        Usage = new(App, store, Build, () => Updater.ForUsageData, appSettings: () => UsageFacts.Settings(model));
         Guide = new(App, store, new(GuidePages.Tour, GuidePages.News, () => model.ShowsWindow || model.BusyWith is not null));
-        Guide.OpenedByUser += news => Usage.Count(news ? UsageCounter.WhatsNewOpened : UsageCounter.GuideOpened);
-        Cards = new(App, store, Usage, new("https://ko-fi.com/roypadina"), Build, () => UsageFacts.Diagnostics(model), supporterNote: SupporterNote);
-        if (!preview) Cards.Report.KeepDraft();
+        Guide.OpenedByUser += news =>
+        {
+            MakeWay();
+            model.ClosePopup();
+            Usage.Count(news ? UsageCounter.WhatsNewOpened : UsageCounter.GuideOpened);
+        };
+        Cards = new(App, store, Usage, TipAddress, Build, () => UsageFacts.Diagnostics(model), supporterNote: SupporterNote);
+        if (!preview)
+        {
+            Cards.Report.KeepDraft();
+            SystemEvents.PowerModeChanged += PowerChanged;
+            SystemEvents.SessionSwitch += SessionChanged;
+        }
         hourly.Tick += (_, _) => SendUsage();
         calm.Tick += (_, _) => TryCard();
     }
@@ -43,6 +61,33 @@ internal sealed class KitParts : IDisposable
     public ContactCards Cards { get; }
     public bool WelcomeShown => store.Flag(Welcome) == true;
     public void MarkWelcomeShown() => store.Set(Welcome, true);
+
+    internal SignInState ReadSignIn()
+    {
+        try { return preview ? SignInState.Off : Cleanup.SignIn().State; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            model.Log.Error($"Could not read start with Windows ({e.GetType().Name}).");
+            return SignInState.Off;
+        }
+    }
+
+    internal SignInState SetSignIn(bool on)
+    {
+        if (preview) return on ? SignInState.On : SignInState.Off;
+        try
+        {
+            var entry = Cleanup.SignIn();
+            if (on) entry.TurnOn();
+            else entry.TurnOff();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            model.Log.Error($"Could not change start with Windows ({e.GetType().Name}).");
+            model.Notices.Show("Could not change Start with Windows.");
+        }
+        return ReadSignIn();
+    }
 
     public async Task Begin(StartOptions options, bool ranBefore)
     {
@@ -89,38 +134,138 @@ internal sealed class KitParts : IDisposable
 
     /// <summary>A clip was picked from the history.</summary>
     public void CountPick()
+        => CountPick(settled: true);
+
+    internal void CountPick(bool settled)
     {
         Add(Picks);
         Usage.Count("picks");
-        calm.Stop();
-        calm.Start();
+        if (settled) ScheduleCard();
+        else DropPending();
     }
 
     /// <summary>"ruleActions" or "ruleActionFailed".</summary>
     public void CountAction(string name)
     {
-        Usage.Count(name);
-        if (name == "ruleActions") Add(Actions);
-        else calm.Stop();
+        switch (name)
+        {
+            case "ruleActions":
+                Usage.Count(name);
+                Add(Actions);
+                ScheduleCard();
+                break;
+            case "ruleActionFailed":
+                Usage.Count(name);
+                DropPending();
+                break;
+        }
     }
 
     public void PopupClosed() { }
 
+    internal void DropPending()
+    {
+        calm.Stop();
+        succeededAt = null;
+    }
+
     /// <summary>The user is doing something: no card now.</summary>
     public void MakeWay()
     {
-        calm.Stop();
+        DropPending();
         Cards.Close();
     }
 
-    public PDMenuEntry UpdateEntry() => UpdateMenu.Entry(Updater);
+    public PDMenuEntry UpdateEntry() => MakeWayFor(UpdateMenu.Entry(Updater));
     public IEnumerable<PDMenuEntry> GuideEntries() => Guide.MenuEntries();
-    public IEnumerable<PDMenuEntry> ReportEntries() => ContactMenu.Entries(Cards.Report);
+    public IEnumerable<PDMenuEntry> ReportEntries() => ContactMenu.Entries(Cards.Report).Select(MakeWayFor);
+    public PDMenuEntry SupportEntry() => new("Support on Ko-fi ☕", () =>
+    {
+        MakeWay();
+        Cards.OpenTip();
+    });
 
-    // Part G: the rules and words of the Mac's SupportPrompt.swift.
-    private void TryCard() => calm.Stop();
+    private PDMenuEntry MakeWayFor(PDMenuEntry entry) => entry with { Run = () =>
+    {
+        MakeWay();
+        model.ClosePopup();
+        entry.Run?.Invoke();
+    } };
 
-    private void Add(string key) => store.Set(key, Math.Min(int.MaxValue, (store.Number(key) ?? 0) + 1));
+    private void ScheduleCard()
+    {
+        if (preview || disposed || model.IsEnding) return;
+        calm.Stop();
+        succeededAt = DateTimeOffset.UtcNow;
+        calm.Start();
+    }
+
+    private void TryCard()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var success = succeededAt;
+        DropPending();
+        if (success is null || model.IsEnding ||
+            !SupportRules.MayTry(now - success.Value, model.BusyWith is not null || model.Stack is not null || model.ShowsWindow) ||
+            Guide.QuietForSupport(now) || MenuIsOpen() || !DesktopQuiet.Read().Settled) return;
+
+        var installed = store.Date(Installed);
+        var picks = Total(Picks);
+        var actions = Total(Actions);
+        var buildDate = File.GetLastWriteTimeUtc(Environment.ProcessPath!);
+        Cards.MaybeShow(Moment(now, installed, App.Version, picks, actions),
+            () => Receipt(picks, actions, installed), buildDate);
+    }
+
+    internal static CardMoment Moment(DateTimeOffset now, DateTimeOffset? installed, string version, int picks, int actions) =>
+        new(now, installed, version, (int)Math.Min(int.MaxValue, (long)picks + actions), picks, Calm: true)
+        { SupportUsesNeeded = SupportRules.PicksNeeded };
+
+    internal static SupportReceipt Receipt(int picks, int actions, DateTimeOffset? since)
+    {
+        var count = picks.ToString("N0", CultureInfo.CurrentCulture);
+        var lines = new List<(string Label, string Value)>();
+        if (since is { } date) lines.Add(("Since", SupportReceipt.Date(date)));
+        lines.Add(("Picks from history", count));
+        if (actions > 0) lines.Add(("Rule actions", actions.ToString("N0", CultureInfo.CurrentCulture)));
+        lines.Add(("Price paid", "$0.00"));
+        return new($"{count} picks from history.\nNone of them retyped. 🎯", lines,
+            "MaccyPlus is free, open source and made by one person.\nTip the human behind the clipboard?",
+            "I only ask after a pick from history or a rule action —\nat most 3× a year.");
+    }
+
+    private static bool MenuIsOpen()
+    {
+        const uint inMenu = 0x4 | 0x8 | 0x10;
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+        return GetGUIThreadInfo(0, ref info) && (info.Flags & inMenu) != 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public uint Size, Flags;
+        public nint Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public int Left, Top, Right, Bottom;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+
+    private void PowerChanged(object sender, PowerModeChangedEventArgs args)
+    {
+        if (args.Mode is PowerModes.Suspend or PowerModes.Resume) _ = calm.Dispatcher.BeginInvoke(MakeWay);
+    }
+
+    private void SessionChanged(object sender, SessionSwitchEventArgs args)
+    {
+        if (args.Reason == SessionSwitchReason.SessionLock) _ = calm.Dispatcher.BeginInvoke(MakeWay);
+    }
+
+    private int Total(string key) => (int)Math.Clamp(store.Number(key) ?? 0, 0, int.MaxValue);
+
+    private void Add(string key) => store.Set(key, Math.Min(int.MaxValue, (long)Total(key) + 1));
 
     private void SendUsage() => _ = Usage.SendIfDueAsync(DateTimeOffset.UtcNow, store.Date(Installed));
 
@@ -128,6 +273,11 @@ internal sealed class KitParts : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        if (!preview)
+        {
+            SystemEvents.PowerModeChanged -= PowerChanged;
+            SystemEvents.SessionSwitch -= SessionChanged;
+        }
         hourly.Stop();
         MakeWay();
         Guide.Dispose();

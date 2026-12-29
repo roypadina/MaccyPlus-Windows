@@ -5,6 +5,7 @@ using PadinaKit;
 
 namespace MaccyPlus.App;
 
+/// <summary>Removes Windows registrations while setup decides whether to keep the app data.</summary>
 internal static class Cleanup
 {
     public static int Run(ILog log)
@@ -13,8 +14,8 @@ internal static class Cleanup
         foreach (var (remove, problem) in new (Action, string)[]
         {
             (SignIn().TurnOff, "Could not turn off start at sign-in."),
-            (PluginAppContainer.RemoveAll, "Could not remove the plugin containers."),
             (ToastNotificationManagerCompat.Uninstall, "Could not remove Windows notification registration."),
+            (PluginAppContainer.RemoveAll, "Could not remove the plugin containers."),
         })
         {
             try { remove(); }
@@ -25,6 +26,7 @@ internal static class Cleanup
             }
         }
         if (problems.Count == 0) return 0;
+        // Setup reads these messages when the cleanup exit code is nonzero.
         try
         {
             Directory.CreateDirectory(FileLog.DataDirectory);

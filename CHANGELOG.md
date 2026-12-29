@@ -4,4 +4,7 @@ All notable changes to MaccyPlus for Windows. The format follows [Keep a Changel
 
 ## [Unreleased]
 
-- First version, in development.
+### Added
+
+- Welcome, a seven-page guide and an About window for Windows.
+- Bug and feature report forms that keep an unsent draft, and anonymous usage data controls for builds with a feedback relay.
