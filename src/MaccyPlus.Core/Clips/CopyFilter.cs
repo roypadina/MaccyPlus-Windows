@@ -84,10 +84,19 @@ public static class CopyFilter
 
         if (inspect)
         {
+            var hasPlainText = text.Any(value => !string.IsNullOrWhiteSpace(value));
             foreach (var value in richText ?? RichText(wanted, inspect))
             {
                 if (value is null) return new([], CopyIgnoreReason.Format);
                 text.Add(value);
+            }
+            if (!hasPlainText)
+            {
+                foreach (var html in wanted.Where(content => content.Format == ClipFormat.Html))
+                {
+                    if (ClipText.VisibleHtml(html) is not { } visible) return new([], CopyIgnoreReason.Format);
+                    text.Add(visible);
+                }
             }
             try
             {

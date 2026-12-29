@@ -8,6 +8,23 @@ public sealed class SettingsStoreTests : IDisposable
     private string PathTo(string suffix = "") => Path.Combine(folder, "settings.json" + suffix);
 
     [Fact]
+    public void RepairPreservesBothDamagedFilesAndRestartsWithPausedDefaults()
+    {
+        File.WriteAllText(PathTo(), "{damaged main");
+        File.WriteAllText(PathTo(".bak"), "{damaged backup");
+        var store = new SettingsStore(folder, new TestLog());
+        Assert.True(store.Broken);
+        Assert.True(store.Repair());
+        Assert.False(store.Broken);
+        Assert.True(store.Current.IgnoreEvents);
+        Assert.False(store.Current.IgnoreOnlyNextEvent);
+        Assert.Equal(new AppSettings().Size, store.Current.Size);
+        Assert.Equal("{damaged main", File.ReadAllText(PathTo(".invalid")));
+        Assert.Equal("{damaged backup", File.ReadAllText(PathTo(".bak.invalid")));
+        Assert.True(new SettingsStore(folder, new TestLog()).Current.IgnoreEvents);
+    }
+
+    [Fact]
     public void UpdatesUseDiskUnderTheLockAndKeepUnknownFields()
     {
         File.WriteAllText(PathTo(), """{"historySize":10000,"previewDelay":1,"future":{"flag":true}}""");

@@ -85,9 +85,13 @@ public sealed class SettingsBridge(string folder, ILog log)
         var shortcut = key is "popup" or "pin" or "delete" or "togglePreview" or "runDefaultAction";
         if (shortcut)
         {
-            if (value is not null &&
-                (value.GetValueKind() != JsonValueKind.String || !Hotkey.TryParse((string?)value, out _)))
-                throw new ActionException($"The {key} setting needs a valid shortcut or null.");
+            if (value is not null)
+            {
+                if (value.GetValueKind() != JsonValueKind.String || !Hotkey.TryParse((string?)value, out var hotkey))
+                    throw new ActionException($"The {key} setting needs a valid shortcut or null.");
+                if (key is "pin" or "delete" or "togglePreview" && PopupState.FixedCommand(hotkey) is { } command)
+                    throw new ActionException(command + ".");
+            }
         }
         else if (value is null || Shape(value) != Shape(Defaults[key]!) ||
                  value is JsonArray array && array.Any(item => item?.GetValueKind() != JsonValueKind.String))
@@ -103,7 +107,11 @@ public sealed class SettingsBridge(string folder, ILog log)
             var next = Change(previous);
             saved = Preferences(next)[key];
             return next;
-        })) throw new ActionException("The settings could not be saved.");
+        }))
+        {
+            if (Store.Broken) throw new ActionException(RepairMessage);
+            throw new ActionException("The settings could not be saved.");
+        }
         return saved;
 
         AppSettings Change(AppSettings previous)
@@ -122,15 +130,17 @@ public sealed class SettingsBridge(string folder, ILog log)
             return key switch
             {
                 "ignoreOnlyNextEvent" when normalized.IgnoreOnlyNextEvent => normalized with { IgnoreEvents = true },
-                "ignoreEvents" when !normalized.IgnoreEvents => normalized with { IgnoreOnlyNextEvent = false },
+                "ignoreEvents" => normalized with { IgnoreOnlyNextEvent = false },
                 _ => normalized,
             };
         }
     }
 
+    private const string RepairMessage = "MaccyPlus can't read its settings. Open MaccyPlus and choose Repair Settings.";
+
     private AppSettings ReadCurrent()
     {
-        if (!Store.Reload()) throw new ActionException("MaccyPlus can't read its settings. Open Settings in the app to repair them.");
+        if (!Store.Reload()) throw new ActionException(RepairMessage);
         return Store.Current;
     }
 

@@ -102,6 +102,17 @@ public static partial class ClipText
         catch (DecoderFallbackException) { return null; }
     }
 
+    internal static string? VisibleHtml(ClipContent content)
+    {
+        if (content.Data() is not { } bytes) return null;
+        try
+        {
+            var text = HtmlToText(bytes, StrictUtf8, out var complete, visible: true);
+            return complete ? text : null;
+        }
+        catch (Exception ex) when (ex is DecoderFallbackException or RegexMatchTimeoutException) { return null; }
+    }
+
     internal static string TextFrom(ClipContent content) => content.Data() is { } bytes ? Decode(content.Format, bytes) : "";
 
     private static string Decode(ClipFormat format, ReadOnlySpan<byte> bytes) => format switch
@@ -122,21 +133,37 @@ public static partial class ClipText
 
     public static string HtmlToText(ReadOnlySpan<byte> bytes) => HtmlToText(bytes, Encoding.UTF8, out _);
 
-    private static string HtmlToText(ReadOnlySpan<byte> bytes, Encoding encoding, out bool complete)
+    private static string HtmlToText(ReadOnlySpan<byte> bytes, Encoding encoding, out bool complete, bool visible = false)
     {
-        var text = encoding.GetString(HtmlFragment(bytes, out complete));
-        const string startMarker = "<!--StartFragment-->";
-        var start = text.IndexOf(startMarker, StringComparison.OrdinalIgnoreCase);
-        if (start >= 0)
+        var fragment = HtmlFragment(bytes, out complete);
+        var text = encoding.GetString(visible ? bytes : fragment);
+        var emitFrom = 0;
+        var emitTo = text.Length;
+        if (visible && fragment.Length != bytes.Length && bytes.Overlaps(fragment, out var offset))
         {
-            start += startMarker.Length;
-            var end = text.IndexOf("<!--EndFragment-->", start, StringComparison.OrdinalIgnoreCase);
-            if (end < 0) complete = false;
-            text = end >= 0 ? text[start..end] : text[start..];
+            emitFrom = encoding.GetCharCount(bytes[..offset]);
+            emitTo = emitFrom + encoding.GetCharCount(fragment);
         }
-        else if (text.StartsWith("Version:", StringComparison.OrdinalIgnoreCase) && text.IndexOf('<') is var html && html >= 0)
+        else
         {
-            text = text[html..];
+            const string startMarker = "<!--StartFragment-->";
+            var start = text.IndexOf(startMarker, StringComparison.OrdinalIgnoreCase);
+            if (start >= 0)
+            {
+                emitFrom = start + startMarker.Length;
+                var end = text.IndexOf("<!--EndFragment-->", emitFrom, StringComparison.OrdinalIgnoreCase);
+                if (end < 0) complete = false;
+                else emitTo = end;
+            }
+        }
+        var documentStart = 0;
+        if ((text.StartsWith("Version:", StringComparison.OrdinalIgnoreCase) ||
+             text.StartsWith("StartHTML:", StringComparison.OrdinalIgnoreCase)) && text.IndexOf('<') is var html && html >= 0)
+            documentStart = html;
+        if (!visible)
+        {
+            text = text[Math.Max(documentStart, emitFrom)..emitTo];
+            (documentStart, emitFrom, emitTo) = (0, 0, text.Length);
         }
 
         var output = new StringBuilder();
@@ -144,19 +171,26 @@ public static partial class ClipText
         var preformatted = false;
         var pendingSpace = false;
         var trailingBreaks = 0;
-        for (var i = 0; i < text.Length;)
+        var hidden = new Stack<string>();
+        for (var i = documentStart; i < text.Length;)
         {
             if (raw is not null)
             {
-                var closing = text.IndexOf("</" + raw, i, StringComparison.OrdinalIgnoreCase);
-                if (closing < 0) { complete = false; break; }
-                i = closing;
-                // A longer tag name does not end a raw-text element.
-                var after = i + raw.Length + 2;
-                if (after < text.Length && text[after] != '>' && !char.IsWhiteSpace(text[after]))
+                var rawStart = i;
+                while (true)
                 {
+                    var closing = text.IndexOf("</" + raw, i, StringComparison.OrdinalIgnoreCase);
+                    if (closing < 0) { complete = false; i = text.Length; break; }
+                    var after = closing + raw.Length + 2;
+                    i = closing;
+                    if (after == text.Length || text[after] is '>' or '/' || char.IsWhiteSpace(text[after])) break;
                     i = after;
-                    continue;
+                }
+                if (i == text.Length) break;
+                if (visible && raw == "style" && UncertainStylesheet(text[rawStart..i]))
+                {
+                    complete = false;
+                    return "";
                 }
                 raw = null;
             }
@@ -179,6 +213,41 @@ public static partial class ClipText
                 while (nameEnd < end && !char.IsWhiteSpace(text[nameEnd]) && text[nameEnd] != '/') nameEnd++;
                 var tag = text[nameStart..nameEnd].ToLowerInvariant();
                 if (!closing && tag is "script" or "style") raw = tag;
+                if (visible && raw is null && tag is not ("script" or "style") && !tag.StartsWith('!'))
+                {
+                    if (hidden.Count > 0)
+                    {
+                        if (closing)
+                        {
+                            if (hidden.Pop() != tag) { complete = false; break; }
+                        }
+                        else
+                        {
+                            var nested = HtmlVisibility(tag, text.AsSpan(nameEnd, end - nameEnd), insideHidden: true);
+                            if (nested is null) { complete = false; break; }
+                            if (!VoidHtml.Contains(tag)) hidden.Push(tag);
+                        }
+                        i = end + 1;
+                        continue;
+                    }
+
+                    if (!closing)
+                    {
+                        var visibility = HtmlVisibility(tag, text.AsSpan(nameEnd, end - nameEnd));
+                        if (visibility is null) { complete = false; break; }
+                        if (visibility == false)
+                        {
+                            if (!VoidHtml.Contains(tag)) hidden.Push(tag);
+                            i = end + 1;
+                            continue;
+                        }
+                    }
+                }
+                if (i < emitFrom || i >= emitTo || hidden.Count > 0)
+                {
+                    i = end + 1;
+                    continue;
+                }
                 if (tag == "pre") preformatted = !closing;
                 if (tag is "br" or "p" or "div" or "li" or "tr" or "pre")
                 {
@@ -196,7 +265,12 @@ public static partial class ClipText
 
             var next = text.IndexOf('<', i + 1);
             if (next < 0) next = text.Length;
-            var segment = DecodeHtmlReferences(text[i..next], out var resolved);
+            if (next <= emitFrom || i >= emitTo || hidden.Count > 0)
+            {
+                i = next;
+                continue;
+            }
+            var segment = DecodeHtmlReferences(text[Math.Max(i, emitFrom)..Math.Min(next, emitTo)], out var resolved);
             complete &= resolved;
             foreach (var ch in segment)
             {
@@ -212,8 +286,84 @@ public static partial class ClipText
             }
             i = next;
         }
+        complete &= hidden.Count == 0;
         output.Length -= trailingBreaks;
         return output.ToString();
+    }
+
+    private static readonly HashSet<string> VoidHtml = new(StringComparer.Ordinal)
+    {
+        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"
+    };
+
+    private static readonly Regex CssComments = new(@"/\*.*?\*/", RegexOptions.Singleline, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex VisibilityRules = new(@"\b(?:display|visibility|font-size|content-visibility)\s*:|@import\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex ZeroFontSize = new(@"^[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-z]+|%)?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+    private static readonly Regex CssImportant = new(@"!\s*important\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
+
+    private static bool UncertainStylesheet(string css) =>
+        css.Contains('\\') || VisibilityRules.IsMatch(CssComments.Replace(css, ""));
+
+    private static bool? HtmlVisibility(string tag, ReadOnlySpan<char> attributes, bool insideHidden = false)
+    {
+        var visible = tag != "template";
+        while (!(attributes = attributes.TrimStart()).IsEmpty)
+        {
+            if (attributes[0] == '/') { attributes = attributes[1..]; continue; }
+            var length = 0;
+            while (length < attributes.Length && !char.IsWhiteSpace(attributes[length]) && attributes[length] is not ('=' or '/'))
+                length++;
+            if (length == 0) return null;
+            var name = attributes[..length].ToString();
+            attributes = attributes[length..].TrimStart();
+
+            ReadOnlySpan<char> value = [];
+            if (!attributes.IsEmpty && attributes[0] == '=')
+            {
+                attributes = attributes[1..].TrimStart();
+                if (attributes.IsEmpty) return null;
+                if (attributes[0] is '"' or '\'')
+                {
+                    var end = attributes[1..].IndexOf(attributes[0]) + 1;
+                    if (end == 0) return null;
+                    value = attributes[1..end];
+                    attributes = attributes[(end + 1)..];
+                }
+                else
+                {
+                    var end = 0;
+                    while (end < attributes.Length && !char.IsWhiteSpace(attributes[end])) end++;
+                    value = attributes[..end];
+                    attributes = attributes[end..];
+                }
+            }
+
+            if (name.Equals("hidden", StringComparison.OrdinalIgnoreCase)) visible = false;
+            if (tag == "link" && name.Equals("rel", StringComparison.OrdinalIgnoreCase) &&
+                DecodeHtmlReferences(value.ToString(), out _).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                    .Contains("stylesheet", StringComparer.OrdinalIgnoreCase)) return null;
+            if (!name.Equals("style", StringComparison.OrdinalIgnoreCase)) continue;
+            var css = DecodeHtmlReferences(value.ToString(), out var resolved);
+            if (!resolved || css.Contains('\\')) return null;
+            foreach (var declaration in CssComments.Replace(css, "").Split(';'))
+            {
+                var colon = declaration.IndexOf(':');
+                if (colon < 0) continue;
+                var property = declaration[..colon].Trim().ToLowerInvariant();
+                if (property is not ("display" or "visibility" or "font-size" or "content-visibility")) continue;
+                var setting = CssImportant.Replace(declaration[(colon + 1)..], "").Trim().ToLowerInvariant();
+                if (setting.Contains('(') || setting is "inherit" or "revert" or "revert-layer") return null;
+                var zeroFont = property == "font-size" && ZeroFontSize.IsMatch(setting);
+                if (insideHidden && (property == "visibility" && setting == "visible" || property == "font-size" && !zeroFont))
+                    return null;
+                if ((property, setting) is ("display", "none") or ("visibility", "hidden" or "collapse") or
+                    ("content-visibility", "hidden") || zeroFont) visible = false;
+            }
+        }
+        return visible;
     }
 
     // These HTML5 names are absent from WebUtility's HTML4 table.

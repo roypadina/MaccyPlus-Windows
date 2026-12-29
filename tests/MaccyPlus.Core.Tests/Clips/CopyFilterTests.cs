@@ -18,6 +18,34 @@ public sealed class CopyFilterTests
         Assert.Empty(CopyFilter.Contents([content], new() { IgnoreRegexp = [pattern] }).Contents);
     }
 
+    [Theory]
+    [InlineData("demo<span hidden>different <b>nested</b></span>:secret", "demo:secret")]
+    [InlineData("demo<span style='DISPLAY: none !important'>different</span>:secret", "demo:secret")]
+    [InlineData("demo<span style=visibility:hidden>different</span>:secret", "demo:secret")]
+    [InlineData("demo<span style='font-size:0px'>different</span>:secret", "demo:secret")]
+    [InlineData("demo<template><div>different</div></template>:secret", "demo:secret")]
+    [InlineData("demo<span hidden>different</span>:secret", "demodifferent:secret")]
+    [InlineData("<style>.omitted {display:none}</style>ordinary", "unrelated")]
+    public void HiddenHtmlCannotBreakAPrivacyMatch(string html, string pattern)
+    {
+        var content = new ClipContent(ClipFormat.Html, System.Text.Encoding.UTF8.GetBytes(html));
+        Assert.Equal(CopyIgnoreReason.Format, CopyFilter.Contents([content], new() { IgnoreRegexp = [pattern] }).Reason);
+    }
+
+    [Fact]
+    public void HtmlChecksStylesOutsideTheClipboardFragment()
+    {
+        const string header = "Version:1.0\r\nStartFragment:{0:D10}\r\nEndFragment:{1:D10}\r\n";
+        const string prefix = "<style>.secret { visibility: hidden }</style>";
+        const string fragment = "ordinary";
+        var offset = string.Format(header, 0, 0).Length + prefix.Length;
+        var source = string.Format(header, offset, offset + fragment.Length) + prefix + fragment;
+        var html = new ClipContent(ClipFormat.Html, System.Text.Encoding.UTF8.GetBytes(source));
+
+        Assert.Single(CopyFilter.Contents([html], new()).Contents);
+        Assert.Empty(CopyFilter.Contents([html], new() { IgnoreRegexp = ["unrelated"] }).Contents);
+    }
+
     [Fact]
     public void AppRulesCheckTheForegroundAndOwnerAndSkipOwnWrites()
     {

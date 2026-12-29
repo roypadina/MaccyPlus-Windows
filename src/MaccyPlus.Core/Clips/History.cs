@@ -12,6 +12,8 @@ public sealed class History : IDisposable
     private readonly ILog log;
     private readonly List<Clip> items;
     private AppSettings lastSettings;
+    private Task<Action>? pendingWrite;
+    private bool disposed;
 
     public History(ClipStore store, SettingsStore settings, TimeProvider time, ILog log)
     {
@@ -48,6 +50,7 @@ public sealed class History : IDisposable
     public Clip Add(IReadOnlyList<ClipContent> contents, string? app = null, string? path = null,
         bool keepLocal = false, OwnWrite own = OwnWrite.None)
     {
+        FinishWrite();
         var now = time.GetUtcNow();
         bool committed;
         var clip = Pinned().Concat(Unpinned()).FirstOrDefault(existing => contents.Count > 0 &&
@@ -86,12 +89,14 @@ public sealed class History : IDisposable
 
     public bool TogglePin(Guid id)
     {
+        FinishWrite();
         var clip = Find(id);
         return clip is not null && SetPin(id, clip.IsPinned ? null : AvailablePins.FirstOrDefault() ?? "");
     }
 
     public bool SetPin(Guid id, string? pin)
     {
+        FinishWrite();
         var clip = Find(id);
         pin = pin?.ToLowerInvariant();
         if (clip is null || clip.Pin == pin) return false;
@@ -114,9 +119,51 @@ public sealed class History : IDisposable
         return true;
     }
 
+    public async Task TogglePinsAsync(IEnumerable<Guid> ids)
+    {
+        var requested = ids.ToArray();
+        while (pendingWrite is not null) await WaitForWrites();
+        if (disposed) return;
+        var byId = items.ToDictionary(clip => clip.Id);
+        var changes = new Dictionary<Guid, PinChange>();
+        var pins = Pinned().ToList();
+        var available = new Queue<string>(SupportedPins(settings.Current).Except(pins.Select(clip => clip.Pin!)));
+        var order = pins.LastOrDefault()?.PinOrder ?? -1;
+        var picked = requested.Distinct().Where(byId.ContainsKey).Select(id => byId[id]).ToArray();
+        if (picked.Length == 0) return;
+        if (order > int.MaxValue - picked.Length && picked.Any(clip => !clip.IsPinned))
+        {
+            for (var i = 0; i < pins.Count; i++)
+                if (pins[i].PinOrder != i) changes[pins[i].Id] = new(pins[i], pins[i].Pin, i);
+            order = pins.Count - 1;
+        }
+        foreach (var clip in picked)
+            changes[clip.Id] = clip.IsPinned ? new(clip, null, clip.PinOrder) :
+                new(clip, available.TryDequeue(out var pin) ? pin : "", ++order);
+
+        var unpinned = Unpinned(clip => changes.TryGetValue(clip.Id, out var change) ? change.Pin is null : !clip.IsPinned)
+            .Reverse().Select(clip => clip.Id).ToArray();
+        var size = settings.Current.Size;
+        var broken = settings.Broken;
+        await WriteInBackground(() =>
+        {
+            foreach (var change in changes.Values) store.SavePin(change.Clip, change.Pin, change.Order);
+            var removed = broken ? [] : Trim(unpinned, size);
+            return () =>
+            {
+                foreach (var change in changes.Values) (change.Clip.Pin, change.Clip.PinOrder) = (change.Pin, change.Order);
+                items.RemoveAll(clip => removed.Contains(clip.Id));
+                Changed?.Invoke();
+            };
+        });
+    }
+
+    private sealed record PinChange(Clip Clip, string? Pin, int Order);
+
     /// <summary>Move a pinned clip to a zero-based position in the pinned section.</summary>
     public bool MovePin(Guid id, int index)
     {
+        FinishWrite();
         var pins = Pinned().ToList();
         var old = pins.FindIndex(clip => clip.Id == id);
         if (old == -1 || index < 0 || index >= pins.Count || old == index) return false;
@@ -132,11 +179,69 @@ public sealed class History : IDisposable
 
     public bool Delete(IEnumerable<Guid> ids)
     {
+        FinishWrite();
         var requested = ids.ToHashSet();
         var present = items.Where(clip => requested.Contains(clip.Id)).Select(clip => clip.Id).ToHashSet();
         var (removed, complete) = Remove(present);
         if (removed > 0) Changed?.Invoke();
         return complete > 0 && complete == present.Count;
+    }
+
+    public async Task DeleteAsync(IEnumerable<Guid> ids)
+    {
+        var requested = ids.ToHashSet();
+        while (pendingWrite is not null) await WaitForWrites();
+        if (disposed) return;
+        await DeleteInBackground(items.Where(clip => requested.Contains(clip.Id)).Select(clip => clip.Id).ToArray());
+    }
+
+    public async Task ClearAsync(bool all)
+    {
+        Clearing?.Invoke();
+        while (pendingWrite is not null) await WaitForWrites();
+        if (disposed) return;
+        await DeleteInBackground(items.Where(clip => all || !clip.IsPinned).Select(clip => clip.Id).ToArray(), all);
+    }
+
+    private Task DeleteInBackground(Guid[] ids, bool all = false) => WriteInBackground(() =>
+    {
+        store.Delete(ids, out var removed);
+        if (all) store.DeleteDamaged();
+        return () =>
+        {
+            if (items.RemoveAll(clip => removed.Contains(clip.Id)) > 0) Changed?.Invoke();
+        };
+    });
+
+    // The worker owns persistence until the owner thread applies the result. The
+    // synchronous APIs can still finish a write during shutdown or before an edit.
+    private async Task WriteInBackground(Func<Action> write)
+    {
+        var job = pendingWrite = Task.Run(write);
+        try { await job; }
+        finally { FinishWrite(job); }
+    }
+
+    public bool WritesPending => pendingWrite is not null;
+
+    public async Task WaitForWrites()
+    {
+        while (pendingWrite is { } job)
+        {
+            try { await job; }
+            finally { FinishWrite(job); }
+        }
+    }
+
+    private void FinishWrite() => FinishWrite(pendingWrite);
+
+    private void FinishWrite(Task<Action>? job)
+    {
+        if (job is null || job != pendingWrite) return;
+        Action apply;
+        try { apply = job.GetAwaiter().GetResult(); }
+        finally { pendingWrite = null; }
+        apply();
     }
 
     public void Clear()
@@ -147,6 +252,7 @@ public sealed class History : IDisposable
 
     public void ClearAll()
     {
+        FinishWrite();
         Clearing?.Invoke();
         Delete(items.Select(clip => clip.Id));
         store.DeleteDamaged();
@@ -187,6 +293,7 @@ public sealed class History : IDisposable
 
     public bool UpdateClip(Guid id, string title, string? label, string? note, string? pin, string? replacementText)
     {
+        if (pendingWrite is not null) return false;
         var clip = Find(id);
         label = OptionalText(label);
         pin = pin?.ToLowerInvariant();
@@ -222,6 +329,7 @@ public sealed class History : IDisposable
 
     private bool Edit(Guid id, Func<Clip, bool> edit)
     {
+        FinishWrite();
         var clip = Find(id);
         if (clip is null || !edit(clip)) return false;
         store.SaveMetadata(clip);
@@ -238,9 +346,9 @@ public sealed class History : IDisposable
 
     private IEnumerable<Clip> Pinned() => items.Where(clip => clip.IsPinned).OrderBy(clip => clip.PinOrder);
 
-    private IEnumerable<Clip> Unpinned()
+    private IEnumerable<Clip> Unpinned(Func<Clip, bool>? include = null)
     {
-        var unpinned = items.AsEnumerable().Reverse().Where(clip => !clip.IsPinned);
+        var unpinned = items.AsEnumerable().Reverse().Where(include ?? (clip => !clip.IsPinned));
         return settings.Current.SortBy switch
         {
             SortBy.FirstCopiedAt => unpinned.OrderByDescending(clip => clip.FirstCopiedAt),
@@ -251,10 +359,15 @@ public sealed class History : IDisposable
 
     private void Limit(Guid? preserve = null, bool committed = true)
     {
-        if (store.Unavailable || settings.Broken) return;
-        var size = settings.Current.Size;
+        if (settings.Broken) return;
         var unpinned = Unpinned().Reverse().Select(clip => clip.Id).ToArray();
-        if (unpinned.Length <= size) return;
+        var removed = Trim(unpinned, settings.Current.Size, preserve, committed);
+        items.RemoveAll(clip => removed.Contains(clip.Id));
+    }
+
+    private HashSet<Guid> Trim(Guid[] unpinned, int size, Guid? preserve = null, bool committed = true)
+    {
+        if (store.Unavailable || unpinned.Length <= size) return [];
         // A temporary clip may occupy an extra slot while the last committed history is protected.
         var byStorage = unpinned.ToLookup(store.IsSaved);
         var saved = byStorage[true];
@@ -262,7 +375,8 @@ public sealed class History : IDisposable
         var removeSaved = saved.Where(id => id != preserve).Take(committed ? saved.Count() - size : 0);
         var room = Math.Max(temporary.Contains(preserve.GetValueOrDefault()) ? 1 : 0, size - saved.Count());
         var removeTemporary = temporary.Where(id => id != preserve).Take(temporary.Count() - room);
-        Remove(removeSaved.Concat(removeTemporary).ToHashSet());
+        store.Delete(removeSaved.Concat(removeTemporary), out var removed);
+        return removed;
     }
 
     private void SavePinOrder(IReadOnlyList<Clip> pins)
@@ -275,8 +389,10 @@ public sealed class History : IDisposable
         }
     }
 
-    private void SettingsChanged()
+    private async void SettingsChanged()
     {
+        while (pendingWrite is not null) await WaitForWrites();
+        if (disposed) return;
         var current = settings.Current;
         if (settings.Broken) return;
         var redraw = current.SortBy != lastSettings.SortBy || current.PinTo != lastSettings.PinTo ||
@@ -300,5 +416,10 @@ public sealed class History : IDisposable
         if (redraw || count != items.Count) Changed?.Invoke();
     }
 
-    public void Dispose() => settings.Changed -= SettingsChanged;
+    public void Dispose()
+    {
+        disposed = true;
+        settings.Changed -= SettingsChanged;
+        FinishWrite();
+    }
 }

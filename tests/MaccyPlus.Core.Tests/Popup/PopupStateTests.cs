@@ -6,6 +6,30 @@ public sealed class PopupStateTests
 {
     private static readonly Guid[] Rows = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
 
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 1)]
+    public void DeletingUsesTheNextClipOrThePreviousClipBeforeTheFooter(int removed, int expected)
+    {
+        var popup = new PopupState();
+        popup.SetRows(Rows, Rows[removed], reset: true);
+        popup.SetRows(Rows.Where(id => id != Rows[removed]).ToArray(), Rows[0],
+            selectFirst: false, deletionCandidate: id => id != Rows[3]);
+        Assert.Equal(Rows[expected], popup.Lead);
+    }
+
+    [Theory]
+    [InlineData("Ctrl+Q", "Ctrl+Q quits MaccyPlus")]
+    [InlineData("Ctrl+Alt+1", "Ctrl+Alt+1 runs action 1")]
+    [InlineData("Shift+Escape", "Shift+Escape closes the pop-up")]
+    [InlineData("Ctrl+Shift+Down", "Ctrl+Shift+Down extends selection to the last row")]
+    [InlineData("Alt+P", null)]
+    public void FixedCommandsDescribeTheBindingsReservedByThePopup(string text, string? command)
+    {
+        Assert.True(Hotkey.TryParse(text, out var key));
+        Assert.Equal(command, PopupState.FixedCommand(key));
+    }
+
     [Fact]
     public void OpeningShortcutOnlyPicksAfterASecondPressAndModifierRelease()
     {

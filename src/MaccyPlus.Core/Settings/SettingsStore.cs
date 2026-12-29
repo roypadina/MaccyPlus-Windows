@@ -21,7 +21,11 @@ public sealed class SettingsStore
     private readonly object gate = new();
     private (FileStamp Main, FileStamp Backup) stamp;
     private volatile Snapshot snapshot = new(new(), false);
-    private sealed record Snapshot(AppSettings Settings, bool Broken);
+    private sealed record Snapshot(AppSettings Settings, bool Broken, AppSettings? SessionSettings = null)
+    {
+        public Snapshot Replace(AppSettings settings, bool broken) =>
+            new(settings, broken, SessionSettings is null ? null : Paused(settings));
+    }
 
     public SettingsStore(string folder, ILog log)
     {
@@ -31,7 +35,29 @@ public sealed class SettingsStore
         Reload();
     }
 
-    public AppSettings Current => snapshot.Settings;
+    public AppSettings Current
+    {
+        get
+        {
+            var current = snapshot;
+            return current.SessionSettings ?? current.Settings;
+        }
+    }
+
+    public bool PausedForSession => snapshot.SessionSettings is not null;
+
+    public void PauseForSession()
+    {
+        lock (gate)
+        {
+            if (snapshot.SessionSettings is not null) return;
+            snapshot = snapshot with { SessionSettings = Paused(snapshot.Settings) };
+        }
+        Changed?.Invoke();
+    }
+
+    private static AppSettings Paused(AppSettings settings) => settings with { IgnoreEvents = true, IgnoreOnlyNextEvent = false };
+
     public bool Broken => snapshot.Broken;
     public string? IgnorePatternProblem => CopyFilter.HasInvalidPatterns(Current)
         ? "An invalid ignore pattern could not be applied. Review Regular expressions in the Ignore settings."
@@ -78,13 +104,13 @@ public sealed class SettingsStore
                 if (onlyIfChanged && !previous.Broken && stamp == nextStamp) return true;
                 Directory.CreateDirectory(folder);
                 using var fileLock = FileLock.Take(path + ".lock", update is null && !repair ? ReadWait : LockWait);
-                var (document, fromDisk, broken, primary) = Read();
+                var (document, fromDisk, broken, primary) = Read(repair);
                 stamp = nextStamp;
-                snapshot = new(broken ? previous.Settings : fromDisk, broken);
+                snapshot = previous.Replace(broken ? previous.Settings : fromDisk, broken);
                 read = true;
-                if (repair || update is not null && !broken)
+                if (repair && broken || update is not null && !broken)
                 {
-                    var settings = (update?.Invoke(fromDisk) ?? fromDisk).Normalize();
+                    var settings = (repair ? Paused(new()) : update!(fromDisk)).Normalize();
                     var fields = JsonSerializer.SerializeToNode(settings, Json)!.AsObject();
                     var bytes = JsonSerializer.SerializeToUtf8Bytes(Merge(document, fields), Json);
                     if (primary)
@@ -93,7 +119,7 @@ public sealed class SettingsStore
                         AtomicFile.Write(path + ".bak", bytes);
                     AtomicFile.Write(path, bytes);
                     stamp = (FileStamp.Read(path), FileStamp.Read(path + ".bak"));
-                    snapshot = new(settings, false);
+                    snapshot = previous.Replace(settings, false);
                 }
                 success = !snapshot.Broken;
             }
@@ -112,27 +138,29 @@ public sealed class SettingsStore
         return success;
     }
 
-    private (JsonObject? Document, AppSettings Settings, bool Broken, bool Primary) Read()
+    private (JsonObject? Document, AppSettings Settings, bool Broken, bool Primary) Read(bool repair)
     {
         var main = ReadFile(path);
         if (main.Document is not null) return (main.Document, main.Settings!, false, true);
         var backup = ReadFile(path + ".bak");
         if (main.Exists)
         {
-            ArchiveInvalid();
+            ArchiveInvalid(path, required: repair);
             log.Error("Settings file contains invalid data.");
         }
         if (backup.Document is not null) return (backup.Document, backup.Settings!, false, false);
-        var broken = main.Exists || backup.Exists || File.Exists(path + ".invalid");
+        var backupPath = path + ".bak";
+        var broken = main.Exists || backup.Exists || File.Exists(path + ".invalid") || File.Exists(backupPath + ".invalid");
+        if (repair && backup.Exists) ArchiveInvalid(backupPath, required: true);
         return (null, new(), broken, false);
     }
 
-    private void ArchiveInvalid()
+    private void ArchiveInvalid(string file, bool required)
     {
-        var invalid = path + ".invalid";
+        var invalid = file + ".invalid";
         if (File.Exists(invalid)) invalid += "." + Guid.NewGuid().ToString("N");
-        try { File.Move(path, invalid); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        try { File.Move(file, invalid); }
+        catch (Exception ex) when (!required && ex is (IOException or UnauthorizedAccessException))
         {
             log.Error($"Could not preserve the unreadable settings file ({ex.GetType().Name}).");
         }

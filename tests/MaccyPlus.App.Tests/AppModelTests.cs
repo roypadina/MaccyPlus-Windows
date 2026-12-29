@@ -8,6 +8,51 @@ namespace MaccyPlus.App.Tests;
 public sealed class AppModelTests
 {
     [Fact]
+    public Task FailedPauseStaysPausedInMemoryAfterOtherSettingsAreReloaded() => OnSta(async () =>
+    {
+        using var sample = new Sample(clips: false, rules: false);
+        var model = sample.Model;
+        Assert.True(model.Settings.Update(settings => settings));
+        var backup = Path.Combine(model.DataFolder, "settings.json.bak");
+        File.Delete(backup);
+        Directory.CreateDirectory(backup);
+
+        Assert.False(model.SetPaused(true, onlyNext: true));
+        Assert.True(model.RecordingPaused);
+        Assert.False(model.Settings.Current.IgnoreOnlyNextEvent);
+        Assert.Contains(sample.Notices.Shown, text => text.Contains("could not be saved"));
+        Assert.False(new SettingsStore(model.DataFolder, new QuietLog()).Current.IgnoreEvents);
+
+        Directory.Delete(backup);
+        Assert.True(model.Settings.Update(settings => settings with { ShowFooter = false }));
+        sample.Clipboard.Copy("discard sample one");
+        Assert.Equal(CopyState.Ignored, (await model.Intake.TakeIn()).State);
+        sample.Clipboard.Copy("discard sample two");
+        Assert.Equal(CopyState.Ignored, (await model.Intake.TakeIn()).State);
+        Assert.Empty(model.History.Items);
+    });
+
+    [Fact]
+    public Task RepairKeepsTheDamagedFileAndLeavesIntakePaused() => OnSta(async () =>
+    {
+        using var sample = new Sample(clips: false, rules: false);
+        var model = sample.Model;
+        var settings = Path.Combine(model.DataFolder, "settings.json");
+        File.WriteAllText(settings, "{sample damage");
+        Assert.False(model.Settings.Reload());
+        Assert.True(model.RepairSettings());
+        Assert.True(model.RecordingPaused);
+        Assert.Equal("{sample damage", File.ReadAllText(settings + ".invalid"));
+
+        sample.Clipboard.Copy("discard until rules are reviewed");
+        Assert.Equal(CopyState.Ignored, (await model.Intake.TakeIn()).State);
+        Assert.Empty(model.History.Items);
+        Assert.True(model.SetPaused(false));
+        sample.Clipboard.Copy("record this sample");
+        Assert.Equal(CopyState.Taken, (await model.Intake.TakeIn()).State);
+    });
+
+    [Fact]
     public Task QuitHonorsTheLastGoodClearPolicyWhenReloadStillFails() => OnSta(async () =>
     {
         using var sample = new Sample(clips: false, rules: false);

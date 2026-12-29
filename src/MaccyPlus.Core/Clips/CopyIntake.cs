@@ -73,6 +73,7 @@ public sealed class CopyIntake : IDisposable
                     return Ignore(request, identity, sequence, marks, reason);
 
                 var contents = await clipboard.Read(marks, decision.Wanted);
+                while (history.WritesPending) await history.WaitForWrites();
                 if (Stopped(request)) return current;
                 settings.ReloadIfChanged();
                 if (Stopped(request)) return current;

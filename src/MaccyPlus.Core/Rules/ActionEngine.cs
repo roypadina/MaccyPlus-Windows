@@ -13,10 +13,10 @@ public sealed class ActionEngine(
 
     private static readonly TimeSpan EchoWindow = TimeSpan.FromMinutes(10);
     private readonly object echoGate = new();
-    private readonly Dictionary<string, Echo> echoes = [];
+    private readonly SemaphoreSlim imageEchoes = new(1);
+    private readonly Dictionary<EchoIdentity, Echo> echoes = [];
     private uint? lastAutomaticSequence;
-    private DateTimeOffset? lastNtfyImage;
-    private DateTimeOffset? lastUncomparableNtfyImage;
+    private readonly object startGate = new();
 
     private sealed class PendingWork
     {
@@ -28,11 +28,27 @@ public sealed class ActionEngine(
 
     private volatile PendingWork pending = new();
 
-    /// <summary>Ends automatic actions and invalidates clipboard replacements from actions already started.</summary>
+    /// <summary>Prevents pending actions and clipboard replacements from starting.</summary>
     public void CancelPending()
     {
-        using var retired = Interlocked.Exchange(ref pending, new()).Source;
-        retired.Cancel();
+        CancellationTokenSource retired;
+        lock (startGate) retired = Interlocked.Exchange(ref pending, new()).Source;
+        using (retired) retired.Cancel();
+    }
+
+    private T StartPending<T>(PendingWork work, CancellationToken stop, Func<T> start)
+    {
+        lock (startGate)
+        {
+            CheckPending(work, stop);
+            return start();
+        }
+    }
+
+    private void CheckPending(PendingWork work, CancellationToken stop)
+    {
+        if (!ReferenceEquals(work, pending)) throw new OperationCanceledException(stop);
+        stop.ThrowIfCancellationRequested();
     }
 
     /// <summary>Increments ruleActions or ruleActionFailed by one.</summary>
@@ -111,26 +127,27 @@ public sealed class ActionEngine(
 
     public async Task Run(ActionConfig config, CancellationToken stop = default)
     {
-        var replacement = pending.Token;
-        try { await RunCopy(config, await takeIn(), stop, replacement); }
+        var work = pending;
+        try { await RunCopy(config, await takeIn(), stop, work); }
         catch (Exception e) { Fail(e); }
     }
 
     public async Task Run(ActionConfig config, Clip clip, uint sequence, CancellationToken stop = default)
     {
-        var replacement = pending.Token;
-        try { await Execute(config, Input(clip), sequence, clip.KeepLocal, stop, replacement); }
+        var work = pending;
+        try { await Execute(config, Input(clip), sequence, clip.KeepLocal, stop, work); }
         catch (Exception e) { Fail(e); }
     }
 
     public Task Run(ActionConfig config, CurrentCopy copy, CancellationToken stop = default) =>
-        RunCopy(config, copy, stop, pending.Token);
+        RunCopy(config, copy, stop, pending);
 
-    private async Task RunCopy(ActionConfig config, CurrentCopy copy, CancellationToken stop, CancellationToken replacement)
+    private async Task RunCopy(ActionConfig config, CurrentCopy copy, CancellationToken stop, PendingWork work)
     {
         try
         {
-            if (TryClip(copy) is { } clip) await Execute(config, Input(clip), copy.Sequence, copy.KeepLocal, stop, replacement);
+            if (ReferenceEquals(work, pending) && !stop.IsCancellationRequested && TryClip(copy) is { } clip)
+                await Execute(config, Input(clip), copy.Sequence, copy.KeepLocal, stop, work);
         }
         catch (Exception e) { Fail(e); }
     }
@@ -141,10 +158,12 @@ public sealed class ActionEngine(
 
     private async Task RunForCurrent(Guid? actionId, CancellationToken stop)
     {
-        var replacement = pending.Token;
+        var work = pending;
+        using var preparation = CancellationTokenSource.CreateLinkedTokenSource(stop, work.Token);
         try
         {
             var current = await takeIn();
+            CheckPending(work, preparation.Token);
             if (TryClip(current) is not { } clip) return;
             var input = Input(clip);
             refreshPlugins?.Invoke();
@@ -153,18 +172,21 @@ public sealed class ActionEngine(
             var providers = registry.Revision;
             var action = actionId is { } id
                 ? snapshot.Rules.SelectMany(rule => rule.Actions).FirstOrDefault(config => config.Id == id)
-                : (await Matching(input, snapshot.Rules, stop)).FirstOrDefault()?.Actions.FirstOrDefault();
+                : (await Matching(input, snapshot.Rules, preparation.Token)).FirstOrDefault()?.Actions.FirstOrDefault();
+            CheckPending(work, preparation.Token);
             if (action is null) throw new ActionException("No action is available for the last copy");
-            await Execute(action, input, current.Sequence, current.KeepLocal, stop, replacement, snapshot, providers);
+            await Execute(action, input, current.Sequence, current.KeepLocal, stop, work, snapshot, providers);
         }
+        catch (OperationCanceledException) when (preparation.IsCancellationRequested || !ReferenceEquals(work, pending)) { }
         catch (Exception e) { Fail(e); }
     }
 
     public async Task NewCopy(CurrentCopy copy, CancellationToken stop = default)
     {
         if (copy.State != CopyState.Taken || copy.Contents is not { Count: > 0 } || copy.Own != OwnWrite.None) return;
-        using var automatic = CancellationTokenSource.CreateLinkedTokenSource(stop, pending.Token);
-        stop = automatic.Token;
+        var work = pending;
+        using var automatic = CancellationTokenSource.CreateLinkedTokenSource(stop, work.Token);
+        var preparing = automatic.Token;
         lock (echoGate)
         {
             if (lastAutomaticSequence == copy.Sequence) return;
@@ -172,27 +194,27 @@ public sealed class ActionEngine(
         }
         try
         {
-            stop.ThrowIfCancellationRequested();
+            CheckPending(work, preparing);
             var owner = copy.OwnerApp ?? "";
             var fromNtfy = owner[(owner.LastIndexOfAny(['/', '\\']) + 1)..].Equals("NtfyBar.exe", StringComparison.OrdinalIgnoreCase);
             if (copy.KeepLocal && !fromNtfy) return;
             var input = Input(AsClip(copy), automatic: true, fromNtfyClient: fromNtfy);
-            if (fromNtfy && input.Files.Count == 0 && EchoKey(input) is { } received)
-                Observe(received);
+            if (fromNtfy && input.Files.Count == 0)
+                await NoteEcho(input, observe: true, preparing);
             if (copy.KeepLocal) return;
 
             refreshPlugins?.Invoke();
             var snapshot = store.ReadForRun();
             var providers = registry.Revision;
-            var matched = await Matching(input, snapshot.Rules, stop);
+            var matched = await Matching(input, snapshot.Rules, preparing);
             var action = matched.Where(rule => rule.AutoRunDefault).Select(rule => rule.Actions.FirstOrDefault())
                 .FirstOrDefault(config => config is not null);
             if (action is null) return;
             if (action.Provider == BuiltinProviders.NtfyId &&
                 (fromNtfy || copy.Contents.Any(content => content.Format == ClipFormat.Files))) return;
-            await Execute(action, input, copy.Sequence, copy.KeepLocal, stop, stop, snapshot, providers);
+            await Execute(action, input, copy.Sequence, copy.KeepLocal, stop, work, snapshot, providers);
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (automatic.IsCancellationRequested || !ReferenceEquals(work, pending)) { }
         catch (Exception e) { Fail(e); }
     }
 
@@ -217,32 +239,36 @@ public sealed class ActionEngine(
     };
 
     private async Task<bool> Execute(ActionConfig config, PluginInput input, uint sequence, bool keepLocal, CancellationToken stop,
-        CancellationToken replacement, RuleStore.RuleSnapshot? expected = null, object? expectedProviders = null)
+        PendingWork work, RuleStore.RuleSnapshot? expected = null, object? expectedProviders = null)
     {
         IActionProvider? provider = null;
-        string? sendKey = null;
+        EchoIdentity? sendKey = null;
         var sent = false;
+        using var preparation = CancellationTokenSource.CreateLinkedTokenSource(stop, work.Token);
         try
         {
-            stop.ThrowIfCancellationRequested();
-            if (config.Provider == BuiltinProviders.NtfyId && input.Files.Count == 0 && EchoKey(input) is { } key)
+            CheckPending(work, preparation.Token);
+            if (config.Provider == BuiltinProviders.NtfyId && input.Files.Count == 0)
             {
-                if (!Begin(key, input.Automatic)) return false;
-                sendKey = key.Value;
+                var note = await NoteEcho(input, observe: false, preparation.Token);
+                if (!note.Allowed) return false;
+                sendKey = note.Key;
             }
             refreshPlugins?.Invoke();
             Task<ActionOutcome> Start()
             {
-                stop.ThrowIfCancellationRequested();
                 if (!registry.TryGetAction(config.Provider, expectedProviders, out provider))
                     return Task.FromResult<ActionOutcome>(new ActionOutcome.Nothing());
-                return provider switch
+                if (provider is NtfyProvider ntfy)
+                    return ntfy.Run(input, config.Params, stop, preparation.Token, send => StartPending(work, preparation.Token, send));
+
+                return StartPending(work, preparation.Token, () => provider switch
                 {
                     BuiltinProviders.RunCommandProvider command => command.Run(config.Id, input, config.Params, shell, stop),
                     BuiltinProviders.OpenInAppProvider app => app.Run(config.Id, input, config.Params, stop),
                     null => throw new ActionException("This rule action is unavailable"),
                     _ => provider.Run(input, config.Params, stop),
-                };
+                });
             }
             if (expected is null && store.ReadForRun().Problem is { } problem) throw new ActionException(problem);
             var running = expected is null ? Start() : store.StartIfCurrent(expected, Start);
@@ -251,14 +277,14 @@ public sealed class ActionEngine(
             if (result is ActionOutcome.Nothing) return false;
             if (result is ActionOutcome.Replace replace)
             {
-                using var write = CancellationTokenSource.CreateLinkedTokenSource(stop, replacement);
-                if (write.IsCancellationRequested || !await putText(replace.Text, keepLocal, sequence, write.Token)) return false;
+                using var write = CancellationTokenSource.CreateLinkedTokenSource(stop, work.Token);
+                if (!await StartPending(work, write.Token, () => putText(replace.Text, keepLocal, sequence, write.Token))) return false;
             }
             sent = true;
             Count("ruleActions");
             return true;
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested || replacement.IsCancellationRequested)
+        catch (OperationCanceledException) when (preparation.IsCancellationRequested || !ReferenceEquals(work, pending))
         {
             return false;
         }
@@ -269,7 +295,7 @@ public sealed class ActionEngine(
         }
         finally
         {
-            if (sendKey is not null) Complete(sendKey, sent);
+            if (sendKey is { } key) Complete(key, sent);
         }
     }
 
@@ -289,19 +315,37 @@ public sealed class ActionEngine(
         catch (Exception e) { log.Error($"Could not count a rule action ({e.GetType().Name})."); }
     }
 
-    private enum EchoKind { Text, Pixels, EncodedImage }
+    private readonly record struct EchoIdentity(string? Digest, (int Width, int Height)? Size = null);
 
-    private readonly record struct EchoIdentity(string Value, EchoKind Kind);
-
-    private static EchoIdentity? EchoKey(PluginInput input)
+    private async Task<(bool Allowed, EchoIdentity? Key)> NoteEcho(PluginInput input, bool observe, CancellationToken stop)
     {
-        if (input.Png() is { Length: > 0 } png)
-            return PngPixels.Digest(png) is { } pixels ? new("pixels:" + pixels, EchoKind.Pixels)
-                : new("png:" + Convert.ToHexString(SHA256.HashData(png)), EchoKind.EncodedImage);
-        if (input.Text.Length == 0) return null;
-        return new("text:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input.Text.ReplaceLineEndings("\n")))),
-            EchoKind.Text);
+        if (!input.Kinds.Contains(ValueKind.Image)) return Note(TextKey(input.Text));
+
+        // Record earlier received pictures before a later automatic send checks for them.
+        await imageEchoes.WaitAsync(stop);
+        try
+        {
+            var key = await Task.Run<EchoIdentity?>(() =>
+            {
+                if (input.Png() is not { Length: > 0 } png) return TextKey(input.Text);
+                return PngPixels.Size(png) is { } size ? new(PngPixels.Digest(png, stop), size) : null;
+            }, stop);
+            return Note(key);
+        }
+        finally { imageEchoes.Release(); }
+
+        (bool Allowed, EchoIdentity? Key) Note(EchoIdentity? key)
+        {
+            stop.ThrowIfCancellationRequested();
+            if (key is not { } identity) return (true, null);
+            if (!observe) return (Begin(identity, input.Automatic), identity);
+            Observe(identity);
+            return (true, null);
+        }
     }
+
+    private static EchoIdentity? TextKey(string text) => text.Length == 0 ? null :
+        new(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ReplaceLineEndings("\n")))));
 
     private void Observe(EchoIdentity key)
     {
@@ -309,9 +353,7 @@ public sealed class ActionEngine(
         {
             var now = time.GetUtcNow();
             Prune(now);
-            if (key.Kind != EchoKind.Text) lastNtfyImage = now;
-            if (key.Kind == EchoKind.EncodedImage) lastUncomparableNtfyImage = now;
-            echoes[key.Value] = new(true, now, echoes.GetValueOrDefault(key.Value).Sending);
+            echoes[key] = new(true, now, echoes.GetValueOrDefault(key).Sending);
         }
     }
 
@@ -321,20 +363,16 @@ public sealed class ActionEngine(
         {
             var now = time.GetUtcNow();
             Prune(now);
-            var exists = echoes.TryGetValue(key.Value, out var echo);
-            var uncertainEcho = key.Kind switch
-            {
-                EchoKind.EncodedImage => now - lastNtfyImage < EchoWindow,
-                EchoKind.Pixels => now - lastUncomparableNtfyImage < EchoWindow,
-                _ => false,
-            };
+            var exists = echoes.TryGetValue(key, out var echo);
+            var uncertainEcho = key.Size is { } size && echoes.Keys.Any(other =>
+                other.Size == size && (key.Digest is null || other.Digest is null));
             if (automatic && (exists || uncertainEcho)) return false;
-            echoes[key.Value] = exists ? echo with { Sending = echo.Sending + 1 } : new(false, now, 1);
+            echoes[key] = exists ? echo with { Sending = echo.Sending + 1 } : new(false, now, 1);
             return true;
         }
     }
 
-    private void Complete(string key, bool sent)
+    private void Complete(EchoIdentity key, bool sent)
     {
         lock (echoGate)
         {

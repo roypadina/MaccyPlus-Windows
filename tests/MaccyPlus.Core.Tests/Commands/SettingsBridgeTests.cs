@@ -2,6 +2,51 @@ namespace MaccyPlus.Core.Tests;
 
 public class SettingsBridgeTests
 {
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void ExplicitPauseSettingClearsSkipNext(string value)
+    {
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var bridge = new SettingsBridge(folder, new RuleLog());
+            bridge.SetSetting("ignoreOnlyNextEvent", "true");
+            bridge.SetSetting("ignoreEvents", value);
+            Assert.Equal("false", bridge.GetSetting("ignoreOnlyNextEvent")!.ToJsonString());
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
+    public void DamagedSettingsTellTheUserHowToRepairThem()
+    {
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "settings.json"), "{invalid settings");
+            var bridge = new SettingsBridge(folder, new RuleLog());
+            const string repair = "Open MaccyPlus and choose Repair Settings.";
+            Assert.Contains(repair, Assert.Throws<ActionException>(bridge.ListSettings).Message);
+            Assert.Contains(repair, Assert.Throws<ActionException>(() => bridge.SetSetting("ignoreEvents", "true")).Message);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
+    public void ALocalShortcutCannotReplaceAFixedPopupCommand()
+    {
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var bridge = new SettingsBridge(folder, new RuleLog());
+            var failure = Assert.Throws<ActionException>(() => bridge.SetSetting("pin", "Ctrl+Q"));
+            Assert.Contains("Ctrl+Q quits MaccyPlus", failure.Message);
+            Assert.Equal("Alt+P", (string?)bridge.GetSetting("pin"));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     [Fact]
     public void InvalidPrivacyPatternDoesNotReplaceSavedPatterns()
     {

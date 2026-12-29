@@ -18,7 +18,8 @@ internal sealed class PopupWindow : Window
     private readonly DispatcherTimer release = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(30) };
     private nint handle, front;
     private PopupAnchor anchor;
-    private DesktopPoint? last, fixedOrigin;
+    private DesktopPoint? fixedOrigin;
+    private (WindowPosition Position, int Screen) originSettings;
     private DesktopRect? tray, historyBounds;
     private bool opening, dismissing, moving, shortcutsSuspended;
 
@@ -47,6 +48,10 @@ internal sealed class PopupWindow : Window
 
         Deactivated += (_, _) => CheckActivation();
         view.MenuClosed += CheckActivation;
+        SourceInitialized += (_, _) =>
+        {
+            if (PresentationSource.FromVisual(this) is HwndSource source) source.AddHook(DisplayChanged);
+        };
         Closed += (_, _) => StopListening();
         PreviewKeyDown += PressKey;
         PreviewKeyUp += (_, _) => view.ShowModifiers(HeldModifiers);
@@ -76,6 +81,7 @@ internal sealed class PopupWindow : Window
         DesktopNative.GetCursorPos(out var point);
         tray = anchor == PopupAnchor.TrayIcon ? new DesktopRect(point.X, point.Y, 0, 0) : null;
         fixedOrigin = anchor == PopupAnchor.Cursor ? new DesktopPoint(point.X, point.Y) : null;
+        originSettings = (model.Settings.Current.WindowPosition, model.Settings.Current.PopupScreen);
         historyBounds = null;
         opening = true;
         try
@@ -147,7 +153,27 @@ internal sealed class PopupWindow : Window
         if (!model.IsEnding) model.SuspendShortcuts(false);
     }
 
-    private void ModelChanged() => view.Refresh();
+    private void ModelChanged()
+    {
+        var settings = model.Settings.Current;
+        if (anchor == PopupAnchor.LastPosition && originSettings != (settings.WindowPosition, settings.PopupScreen))
+        {
+            fixedOrigin = null;
+            originSettings = (settings.WindowPosition, settings.PopupScreen);
+        }
+        view.Refresh();
+    }
+
+    private nint DisplayChanged(nint hwnd, int message, nint wParam, nint lParam, ref bool handled)
+    {
+        if (message == 0x007E && IsVisible) // WM_DISPLAYCHANGE
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+            {
+                fixedOrigin = null;
+                Relayout();
+            });
+        return 0;
+    }
 
     private void PollModifiers()
     {
@@ -205,7 +231,7 @@ internal sealed class PopupWindow : Window
         var screen = ChosenScreen(settings.PopupScreen);
         var centerOnScreen = fixedOrigin is null && anchor == PopupAnchor.ScreenCenter && screen is not null;
         var origin = fixedOrigin ?? (anchor == PopupAnchor.LastPosition
-            ? last ?? SavedPosition(settings.WindowPosition, screen) : centerOnScreen ? screen : null);
+            ? SavedPosition(settings.WindowPosition, screen) : centerOnScreen ? screen : null);
         var mode = origin is null ? anchor : PopupAnchor.LastPosition;
         var beside = PopupDesktop.Place(mode, width, height, front, tray, origin);
         var desktop = WorkArea(beside.Center);
@@ -248,7 +274,8 @@ internal sealed class PopupWindow : Window
             screen = new(cursor.X, cursor.Y);
         }
         var area = WorkArea(screen.Value);
-        return new(area.X + settings.X * area.Width, area.Y + (1 - settings.Y) * area.Height);
+        return new(area.X + Math.Min(settings.X * area.Width, area.Width - 1),
+            area.Y + Math.Min((1 - settings.Y) * area.Height, area.Height - 1));
     }
 
     private void MovePanel()
@@ -264,12 +291,11 @@ internal sealed class PopupWindow : Window
         if (!IsVisible || !DesktopNative.GetWindowRect(handle, out var rect)) return;
         var x = previewOnLeft && before is { } old ? rect.Right - old.Width : rect.Left;
         var area = WorkArea(new((rect.Left + rect.Right) / 2d, (rect.Top + rect.Bottom) / 2d));
-        fixedOrigin = last = new(x, rect.Top);
-        model.Settings.Update(s => s with
-        {
-            WindowPosition = new(Math.Clamp((x - area.X) / area.Width, 0, 1),
-                1 - Math.Clamp((rect.Top - area.Y) / area.Height, 0, 1)),
-        });
+        fixedOrigin = new(x, rect.Top);
+        var position = new WindowPosition(Math.Clamp((x - area.X) / area.Width, 0, 1),
+            1 - Math.Clamp((rect.Top - area.Y) / area.Height, 0, 1));
+        originSettings = (position, model.Settings.Current.PopupScreen);
+        model.Settings.Update(s => s with { WindowPosition = position });
         Relayout();
     }
 
