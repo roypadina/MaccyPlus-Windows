@@ -119,6 +119,13 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
         if (failure is not null) ReportWriteFailure(failure);
     });
 
+    /// <summary>The user cleared everything: files that could not be read hold copied text too.</summary>
+    public void DeleteDamaged() => Write(() =>
+    {
+        var damaged = Path.Combine(folder, "damaged");
+        if (Directory.Exists(damaged)) Directory.Delete(damaged, recursive: true);
+    });
+
     private void Write(Action action)
     {
         lock (gate)

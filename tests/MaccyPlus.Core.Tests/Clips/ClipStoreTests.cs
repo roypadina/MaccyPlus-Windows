@@ -127,3 +127,27 @@ internal sealed class TestProtector(byte key = 13) : IProtector
         return cipher.AsSpan(1).ToArray().Select(value => (byte)(value ^ key)).ToArray();
     }
 }
+
+public class ClearAllTests
+{
+    [Fact]
+    public void ClearAllAlsoDeletesDamagedFiles()
+    {
+        var folder = Directory.CreateTempSubdirectory("maccyplus-damaged").FullName;
+        try
+        {
+            var clips = Path.Combine(folder, "history");
+            var store = new ClipStore(clips, new TestProtector(), new TestLog());
+            var history = new History(store, new SettingsStore(folder, new TestLog()), TimeProvider.System, new TestLog());
+            for (var i = 0; i < 5; i++) history.Add([ClipContent.OfText($"value {i}")]);
+            File.WriteAllText(Directory.GetFiles(clips, "*.clip")[0], "broken");
+            history = new(store, new SettingsStore(folder, new TestLog()), TimeProvider.System, new TestLog());
+            Assert.Single(Directory.GetFiles(Path.Combine(clips, "damaged")));
+
+            history.ClearAll();
+
+            Assert.Empty(Directory.GetFiles(clips, "*", SearchOption.AllDirectories));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+}

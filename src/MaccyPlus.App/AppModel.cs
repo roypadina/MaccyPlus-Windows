@@ -23,8 +23,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     private readonly HotKeys? hotKeys;
     private readonly PasteWatch? pasteWatch;
     private readonly CancellationTokenSource quit = new();
-    // A redirect could carry the sign-in to another server. The provider has its own time limits.
-    private readonly HttpClient http = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = Timeout.InfiniteTimeSpan };
+    private readonly HttpClient http = NtfyProvider.CreateHttpClient();
     private readonly Dictionary<Guid, Task<IReadOnlyList<ActionEngine.ResolvedAction>>> resolved = [];
     private readonly HashSet<Task> running = [];
     private PDTray? tray;
@@ -213,8 +212,13 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         if (clips.Count == 0) return;
         var into = target;
         ClosePopup();
+        try { pasteWatch?.SetActive(true); }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            Notices.Show("Windows does not let MaccyPlus see when you paste, so clips can't be pasted one after the other.");
+            return;
+        }
         Stack = new(clips, modifiers, Settings.Current);
-        pasteWatch?.SetActive(true);
         Tell();
         if (!await Put(clips[0], Stack.RemoveFormatting)) { EndStack(); return; }
         if (Stack?.PasteFirstImmediately == true && await services.Paste(into, services.Clipboard.Sequence)) Pasted();
@@ -366,7 +370,12 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     {
         if (all) History.ClearAll();
         else History.Clear();
-        if (Settings.Current.ClearSystemClipboard) await services.Clipboard.Clear();
+        if (!Settings.Current.ClearSystemClipboard) return;
+        try { await services.Clipboard.Clear(); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Notices.Show("The history is cleared. The Windows clipboard was in use and is not.");
+        }
     }
 
     public void SetPaused(bool paused, bool onlyNext = false) =>

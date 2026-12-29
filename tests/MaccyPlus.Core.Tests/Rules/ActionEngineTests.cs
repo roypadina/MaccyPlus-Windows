@@ -91,7 +91,7 @@ public sealed class ActionEngineTests : IDisposable
         current = current with { State = CopyState.Ignored };
         await engine.RunDefaultForCurrent();
         Assert.Equal(2, sent);
-        Assert.Contains("The last copy was marked private, so nothing was sent", notices.Messages);
+        Assert.Contains("The last copy was marked private or is ignored, so nothing was done", notices.Messages);
     }
 
     [Fact]

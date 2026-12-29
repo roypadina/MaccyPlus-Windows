@@ -158,9 +158,9 @@ public sealed class ActionEngine(
         if (copy.State == CopyState.Taken && copy.Contents is { Count: > 0 }) return AsClip(copy);
         var reason = copy.State switch
         {
-            CopyState.Ignored => "The last copy was marked private, so nothing was sent",
-            CopyState.Unreadable => "The clipboard is busy, so nothing was sent",
-            _ => "There is nothing on the clipboard to send",
+            CopyState.Ignored => "The last copy was marked private or is ignored, so nothing was done",
+            CopyState.Unreadable => "Another program is using the clipboard, so nothing was done",
+            _ => "There is nothing on the clipboard to use",
         };
         notices.Beep();
         notices.Show(reason);

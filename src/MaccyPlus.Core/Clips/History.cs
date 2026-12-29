@@ -136,7 +136,11 @@ public sealed class History : IDisposable
     }
 
     public void Clear() => Delete(items.Where(clip => !clip.IsPinned).Select(clip => clip.Id));
-    public void ClearAll() => Delete(items.Select(clip => clip.Id));
+    public void ClearAll()
+    {
+        Delete(items.Select(clip => clip.Id));
+        store.DeleteDamaged();
+    }
 
     public bool MoveToTop(Guid id) => Edit(id, clip =>
     {
