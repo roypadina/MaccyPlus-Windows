@@ -72,7 +72,8 @@ internal sealed class PluginSession(string id, string source, PluginLaunch launc
                 PluginWire.Write(active.Input, payload);
                 return PluginWire.Read<PluginReply>(active.Output, PluginWire.MaxResponse);
             }, CancellationToken.None);
-            var budget = PluginHost.CallBudget * texts.Length + (loading ? TimeSpan.FromSeconds(5) : TimeSpan.FromMilliseconds(50));
+            // The host itself stops a script after CallBudget. This is for a host that hangs, so a busy PC gets room; the first start is slow.
+            var budget = PluginHost.CallBudget * texts.Length + TimeSpan.FromSeconds(loading ? 10 : 2);
             PluginReply? reply;
             try { reply = await exchange.WaitAsync(budget, stop); }
             catch
