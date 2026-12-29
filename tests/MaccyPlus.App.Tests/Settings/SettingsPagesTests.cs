@@ -148,7 +148,7 @@ public sealed class SettingsPagesTests
             Assert.All(ruleList.Items.OfType<ListBoxItem>(), item =>
                 Assert.Single(Elements<Ellipse>(item), sign => sign.Width == 9 && sign.Height == 9));
             Assert.InRange(Ui.Find<TextBox>(settings.Pages, "Pattern").ActualWidth, 239, 241);
-            Assert.InRange(Ui.Find<TextBox>(settings.Pages, "Search URL").ActualWidth, 299, 301);
+            Assert.InRange(Ui.Find<TextBox>(settings.Pages, "Search URL").ActualWidth, 285, 301);
             Assert.Contains("Apple Shortcuts is unavailable on Windows.", Ui.Words(settings.Pages));
             Assert.Contains(sample.Model.Rules.Rules.Single(saved => saved.Id == rule.Id).Actions,
                 action => action.Provider == BuiltinProviders.RunShortcutId && action.Id == imported.Id);

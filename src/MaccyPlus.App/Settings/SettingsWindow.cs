@@ -257,8 +257,7 @@ internal sealed partial class SettingsPages : IDisposable
         {
             if (!Confirm("Repair Settings?", "MaccyPlus will keep the damaged file and start with new settings. Recording stays off until you turn it on.",
                 "Repair Settings")) return;
-            if (RepairSettings()) Pages.Refresh();
-            else model.Notices.Show("Settings could not be repaired.");
+            if (model.RepairSettings()) Pages.Refresh();
         }
     }
 
@@ -269,9 +268,6 @@ internal sealed partial class SettingsPages : IDisposable
     {
         if (repairBanner is not null) repairBanner.Visibility = model.Settings.Broken ? Visibility.Visible : Visibility.Collapsed;
     }
-
-    // Join this call to AppModel.RepairSettings when the model's safe repair is available.
-    private static bool RepairSettings() => false;
 
     private void UseSettingsIcons()
     {

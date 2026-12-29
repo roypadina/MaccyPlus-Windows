@@ -640,7 +640,7 @@ internal sealed partial class PopupView
 
         protected override Size MeasureOverride(Size availableSize)
         {
-            if (label is not null) label.MaxWidth = Math.Min(112, availableSize.Width * .44);
+            if (label is not null) label.MaxWidth = Math.Min(112, availableSize.Width * .5);
             return base.MeasureOverride(availableSize);
         }
     }

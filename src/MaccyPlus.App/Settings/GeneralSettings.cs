@@ -170,7 +170,7 @@ internal sealed partial class SettingsPages
             {
                 // The recorder sees the physical Delete key, while imported Mac "delete" means Backspace.
                 if (text.EndsWith("+Delete", StringComparison.Ordinal)) text = text[..^6] + "ForwardDelete";
-                if (host is not null && local is not null && Hotkey.TryParse(text, out var proposed) && FixedCommand(proposed) is { } problem)
+                if (host is not null && local is not null && Hotkey.TryParse(text, out var proposed) && PopupState.FixedCommand(proposed) is { } problem)
                 {
                     rejection = problem;
                     var focused = row.IsKeyboardFocusWithin;
@@ -218,7 +218,7 @@ internal sealed partial class SettingsPages
         var value = local(s);
         if (string.IsNullOrWhiteSpace(value)) return "";
         if (!Hotkey.TryParse(value, out var key)) return "Enter a valid shortcut";
-        if (FixedCommand(key) is { } command) return command;
+        if (PopupState.FixedCommand(key) is { } command) return command;
         if (HotkeyPlan.Reserved(key) is { } reserved) return reserved;
 
         bool Same(string? spec) => Hotkey.TryParse(spec, out var other) && other == key;
@@ -229,23 +229,6 @@ internal sealed partial class SettingsPages
         if (globalKeys.Any(Same)) return "Also used by a MaccyPlus global shortcut";
         return HotKeys.TypesLetter(key.Modifiers, key.VirtualKey)
             ? "This shortcut also types a character with AltGr on your current keyboard" : "";
-    }
-
-    // Replace with PopupState.FixedCommand when the popup exposes its command descriptions.
-    private static string? FixedCommand(Hotkey key)
-    {
-        var modifiers = ((key.Modifiers & HotkeySpec.Control) != 0 ? ItemModifiers.Ctrl : ItemModifiers.None) |
-            ((key.Modifiers & HotkeySpec.Alt) != 0 ? ItemModifiers.Alt : ItemModifiers.None) |
-            ((key.Modifiers & HotkeySpec.Shift) != 0 ? ItemModifiers.Shift : ItemModifiers.None) |
-            ((key.Modifiers & HotkeySpec.Win) != 0 ? ItemModifiers.Win : ItemModifiers.None);
-        var command = new PopupState().Key(key.VirtualKey, modifiers,
-            new AppSettings { PinShortcut = null, DeleteShortcut = null, TogglePreviewShortcut = null }, []).Command;
-        return command switch
-        {
-            PopupCommand.None => null,
-            PopupCommand.Quit => "This shortcut quits MaccyPlus.",
-            _ => "This shortcut is already used by a history command.",
-        };
     }
 
     private FrameworkElement DefaultShortcut() => Shortcut(DefaultShortcutName, model.Settings.Current.RunDefaultActionShortcut,

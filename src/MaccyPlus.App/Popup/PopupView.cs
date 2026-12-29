@@ -342,7 +342,7 @@ internal sealed partial class PopupView : Border
             case 2: DismissRequested?.Invoke(); model.Kit.UpdateEntry().Run?.Invoke(); break;
             case 3: DismissRequested?.Invoke(); model.Kit.Guide.ShowTour(); break;
             case 4: model.ShowAbout(); break;
-            case 5: model.Quit(); break;
+            case 5: model.QuitByUser(); break;
         }
     }
 
@@ -443,7 +443,7 @@ internal sealed partial class PopupView : Border
             case PopupCommand.Clear: Clear(false); return;
             case PopupCommand.ClearAll: Clear(true); return;
             case PopupCommand.Settings: model.ShowSettings(); return;
-            case PopupCommand.Quit: model.Quit(); return;
+            case PopupCommand.Quit: model.QuitByUser(); return;
             case PopupCommand.Pin: TogglePins(); return;
             case PopupCommand.Delete: DeleteSelection(); return;
             case PopupCommand.Edit: if (Lead?.Clip is { } edit) model.EditItem(edit); return;

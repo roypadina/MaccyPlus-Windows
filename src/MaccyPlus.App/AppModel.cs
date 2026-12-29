@@ -163,6 +163,12 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         await History.WaitForWrites().WaitAsync(stop);
     }
 
+    /// <summary>From a menu or the keyboard: a rule field that cannot be saved yet keeps the app open and is shown.</summary>
+    public void QuitByUser()
+    {
+        if (SettingsWindow.CommitOpenRuleFields()) Quit();
+    }
+
     public async void Quit()
     {
         while (History.WritesPending) await History.WaitForWrites();
@@ -538,7 +544,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         .. Kit.ReportEntries(),
         .. Kit.GuideEntries(),
         null,
-        new("Quit MaccyPlus", Quit),
+        new("Quit MaccyPlus", QuitByUser),
     ];
 
     private void ShowTray()
