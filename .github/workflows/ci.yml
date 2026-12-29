@@ -62,7 +62,7 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
-          pwsh -NoProfile -STA -File tests/EndToEnd/end-to-end.ps1 -Program $env:LOCALAPPDATA/Programs/MaccyPlus -Shots desktop
+          pwsh -NoProfile -STA -File tests/EndToEnd/end-to-end.ps1 -Program $env:LOCALAPPDATA/Programs/MaccyPlus -Shots desktop -DropClipboard
           exit $LASTEXITCODE
 
       - name: Pictures

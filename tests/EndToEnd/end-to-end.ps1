@@ -2,11 +2,13 @@
 Runs the real app like a user would, on a Windows desktop: copy, press the shortcut, look at what a stand-in for ntfy received;
 open the pop-up and paste with the keyboard. For CI and for a test PC (Windows PowerShell 5.1 or 7).
 It takes the keyboard for about a minute, uses invented text only, never prints what was on the clipboard before, and puts it back.
+It does not start when it cannot save the whole clipboard first; with -DropClipboard it empties the clipboard at the end instead.
 It refuses to run beside existing MaccyPlus data and removes the data it made. Exit code 0: all checks passed.
 #>
 param(
     [Parameter(Mandatory)][string]$Program,  # the folder with MaccyPlus.exe
-    [string]$Shots                           # a folder for pictures of the screen; leave it out on a PC someone uses
+    [string]$Shots,                          # a folder for pictures of the screen; leave it out on a PC someone uses
+    [switch]$DropClipboard
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,7 +53,20 @@ function New-TextCopy([string]$Text) {
     $copy.SetText($Text)
     $copy
 }
-function Read-Titles { @((& $cli history list --full | Out-String | ConvertFrom-Json) | ForEach-Object { $_ } | ForEach-Object { $_.text }) }
+function Read-Texts {
+    $json = & $cli history list --full --limit 100 | Out-String
+    if ($LASTEXITCODE -ne 0) { throw 'The history could not be read.' }
+    @(($json | ConvertFrom-Json) | ForEach-Object { $_ } | ForEach-Object { $_.text })
+}
+function Test-Answers { & $cli history list 2>$null | Out-Null; $LASTEXITCODE -eq 0 }
+function Get-Request {
+    $request = $null
+    $null = Wait-For { $got.Count -ge 1 }
+    if ($got.TryDequeue([ref]$request)) { $request }
+}
+function Test-Message($Request, [string]$Text) {
+    $null -ne $Request -and $Request.Method -ceq 'POST' -and $Request.Path -ceq '/sample-inbox' -and $Request.Text -ceq $Text
+}
 function Save-Shot([string]$Name) {
     if (!$Shots) { return }
     $null = New-Item -ItemType Directory -Force $Shots
@@ -62,6 +77,20 @@ function Save-Shot([string]$Name) {
         $paint.CopyFromScreen($area.Location, [Drawing.Point]::Empty, $area.Size)
         $picture.Save((Join-Path $Shots "$Name.png"))
     } catch { "      no picture of the screen: $($_.Exception.GetType().Name)" } finally { $paint.Dispose(); $picture.Dispose() }
+}
+
+# What was on the clipboard goes back at the end.
+$before = $null
+if (!$DropClipboard) {
+    $old = [Windows.Forms.Clipboard]::GetDataObject()
+    $formats = @(if ($old) { $old.GetFormats($false) })
+    if ($formats.Count) { $before = New-Object Windows.Forms.DataObject }
+    foreach ($format in $formats) {
+        $value = $null
+        try { $value = $old.GetData($format, $false) } catch { }
+        if ($null -eq $value) { throw 'What is on the clipboard now cannot be saved whole. Copy a plain text first, or use -DropClipboard. Nothing was changed.' }
+        $before.SetData($format, $false, $value)
+    }
 }
 
 # The stand-in for ntfy: keeps each request.
@@ -89,16 +118,6 @@ $null = $server.AddScript({
 }).AddArgument($listener).AddArgument($got)
 $serving = $server.BeginInvoke()
 
-# What was on the clipboard goes back at the end.
-$before = New-Object Windows.Forms.DataObject
-$hadCopy = $false
-try {
-    $old = [Windows.Forms.Clipboard]::GetDataObject()
-    foreach ($format in $old.GetFormats($false)) {
-        try { $value = $old.GetData($format, $false); if ($null -ne $value) { $before.SetData($format, $false, $value); $hadCopy = $true } } catch { }
-    }
-} catch { }
-
 $ctrl = 0x11; $alt = 0x12; $shift = 0x10; $win = 0x5B; $down = 0x28; $enter = 0x0D; $escape = 0x1B; $f9 = 0x78; $c = 0x43
 $form = $null
 $ruleFile = [IO.Path]::GetTempFileName()
@@ -106,7 +125,7 @@ try {
     # The copy from before the start must not go out by itself.
     Set-Copy (New-TextCopy 'Sample copied before the start')
     Start-Process -FilePath $app -ArgumentList '--background'
-    Check 'The app starts and answers its command line' (Wait-For { & $cli history list 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 30)
+    Check 'The app starts and answers its command line' (Wait-For { Test-Answers } 30)
 
     [IO.File]::WriteAllText($ruleFile, @"
 { "name": "Send sample to ntfy",
@@ -121,24 +140,19 @@ try {
     $hebrew = -join [char[]](0x5E9, 0x5DC, 0x5D5, 0x5DD)
     $text = "First sample $hebrew 100% & `"quoted`""
     Set-Copy (New-TextCopy $text)
-    Check 'A copied text is in the history' (Wait-For { (Read-Titles) -ccontains $text })
+    Check 'A copied text is in the history' (Wait-For { (Read-Texts) -ccontains $text })
     Check 'Nothing was sent before the shortcut' ($got.Count -eq 0)
     Send-Keys $ctrl, $alt, $shift, $f9
     Check 'The shortcut sends one message' (Wait-For { $got.Count -ge 1 })
     Wait-Quiet 2
-    $request = $null
     Check 'It is sent once' ($got.Count -eq 1)
-    $null = $got.TryDequeue([ref]$request)
-    Check 'The message has the whole text' ($null -ne $request -and $request.Text.Contains($hebrew) -and $request.Text.Contains('100%'))
-    Check 'It goes to the chosen topic' ($null -ne $request -and ($request.Path -eq '/sample-inbox' -or $request.Text.Contains('sample-inbox')))
+    Check 'The message is the whole text, sent to the chosen topic' (Test-Message (Get-Request) $text)
 
     $second = 'Second sample'
     Set-Copy (New-TextCopy $second)
-    $null = Wait-For { (Read-Titles) -ccontains $second }
+    $null = Wait-For { (Read-Texts) -ccontains $second }
     Send-Keys $ctrl, $alt, $shift, $f9
-    $null = Wait-For { $got.Count -ge 1 }
-    $null = $got.TryDequeue([ref]$request)
-    Check 'The shortcut sends the newest copy' ($null -ne $request -and $request.Text.Contains($second))
+    Check 'The shortcut sends the newest copy' (Test-Message (Get-Request) $second)
 
     # A password manager's mark.
     $private = New-TextCopy 'Sample password'
@@ -147,7 +161,7 @@ try {
     Wait-Quiet 2
     Send-Keys $ctrl, $alt, $shift, $f9
     Wait-Quiet 3
-    Check 'A private copy is not kept' (!((Read-Titles) -ccontains 'Sample password'))
+    Check 'A private copy is not kept' (!((Read-Texts) -ccontains 'Sample password'))
     Check 'A private copy is not sent, and nothing older in its place' ($got.Count -eq 0)
 
     $picture = New-Object Drawing.Bitmap 40, 30
@@ -157,16 +171,17 @@ try {
     Set-Copy $copy
     Wait-Quiet 2
     Send-Keys $ctrl, $alt, $shift, $f9
-    $request = $null
-    $null = Wait-For { $got.Count -ge 1 }
-    $null = $got.TryDequeue([ref]$request)
-    Check 'A picture is sent as a PNG file' ($null -ne $request -and $request.Bytes.Length -gt 8 -and $request.Bytes[1] -eq 0x50 -and $request.Bytes[2] -eq 0x4E)
+    $request = Get-Request
+    $sent = $null
+    if ($request) { try { $sent = [Drawing.Image]::FromStream([IO.MemoryStream]::new($request.Bytes)) } catch { } }
+    Check 'A picture is sent as a PNG file' ($sent -and $request.Method -ceq 'PUT' -and $sent.RawFormat.Guid -eq [Drawing.Imaging.ImageFormat]::Png.Guid -and $sent.Width -eq 40 -and $sent.Height -eq 30)
+    if ($sent) { $sent.Dispose() }
 
     # The pop-up, with the keyboard, into another window.
     & $cli settings set pasteByDefault true | Out-Null
     Check 'A setting is changed from the command line' ($LASTEXITCODE -eq 0)
-    Set-Copy (New-TextCopy 'Older sample'); $null = Wait-For { (Read-Titles) -ccontains 'Older sample' }
-    Set-Copy (New-TextCopy 'Newer sample'); $null = Wait-For { (Read-Titles) -ccontains 'Newer sample' }
+    Set-Copy (New-TextCopy 'Older sample'); $null = Wait-For { (Read-Texts) -ccontains 'Older sample' }
+    Set-Copy (New-TextCopy 'Newer sample'); $null = Wait-For { (Read-Texts) -ccontains 'Newer sample' }
     $form = New-Object Windows.Forms.Form -Property @{ Text = 'Sample window'; Width = 500; Height = 160; StartPosition = 'CenterScreen'; TopMost = $true }
     $box = New-Object Windows.Forms.TextBox -Property @{ Dock = 'Fill'; Multiline = $true }
     $form.Controls.Add($box)
@@ -187,28 +202,58 @@ try {
     Check 'The clip is on the clipboard' ([Windows.Forms.Clipboard]::GetText() -ceq 'Older sample')
     Save-Shot 'pasted'
     Send-Keys $win, $alt, $c
-    $null = Wait-For $popupHasKeys 5
+    Check 'It opens again' (Wait-For $popupHasKeys 5)
     Send-Keys $escape
     Check 'Escape closes the pop-up and gives the keyboard back' (Wait-For { [EndToEnd.Native]::GetForegroundWindow() -eq $form.Handle } 5)
     Check 'Picking a clip sent nothing' ($got.Count -eq 0)
 
+    # A rule that runs by itself: once for each new copy, never for the start, the app's own writes or private copies.
+    [IO.File]::WriteAllText($ruleFile, @"
+{ "name": "Send samples at once",
+  "conditions": [{ "id": "B2B5F0A4-7E0B-4F39-9B7C-3E0C1B0C5D11", "provider": "builtin.regex", "params": { "pattern": "^Auto " } }],
+  "actions": [{ "provider": "builtin.ntfy", "params": { "server": "http://localhost:$port", "topic": "sample-inbox" } }],
+  "autoRunDefault": true }
+"@)
+    & $cli rules add --file $ruleFile | Out-Null
+    Check 'A rule that runs by itself is added' ($LASTEXITCODE -eq 0)
+    Wait-Quiet 1
+    Set-Copy (New-TextCopy 'Auto sample')
+    Check 'It sends a new copy by itself' (Test-Message (Get-Request) 'Auto sample')
+    $private = New-TextCopy 'Auto password'
+    $private.SetData('ExcludeClipboardContentFromMonitorProcessing', $false, [IO.MemoryStream]::new([byte[]](1, 0, 0, 0)))
+    Set-Copy $private
+    Wait-Quiet 2
+    & $cli history add --text 'Auto from the command line' --copy | Out-Null
+    Check 'A clip is put on the clipboard from the command line' ($LASTEXITCODE -eq 0 -and [Windows.Forms.Clipboard]::GetText() -ceq 'Auto from the command line')
+    Wait-Quiet 3
+    Check 'Private copies and the app''s own writes are not sent' ($got.Count -eq 0)
+
     $running = Get-Process MaccyPlus -ErrorAction SilentlyContinue
     & $app --quit | Out-Null
     Check 'The app quits when asked' (Wait-For { !($running | Where-Object { !$_.HasExited }) } 15)
+    Set-Copy (New-TextCopy 'Auto while it was closed')
     Start-Process -FilePath $app -ArgumentList '--background'
-    $null = Wait-For { & $cli history list 2>$null | Out-Null; $LASTEXITCODE -eq 0 } 30
-    Check 'The history is there after a restart' ((Read-Titles) -ccontains 'Newer sample')
+    Check 'It starts again' (Wait-For { Test-Answers } 30)
+    Check 'The history is there after a restart' ((Read-Texts) -ccontains 'Newer sample')
+    Wait-Quiet 3
+    Check 'A copy from before the start is not sent' ($got.Count -eq 0)
 } finally {
-    if ($form) { $form.Dispose() }
-    & $app --quit | Out-Null
-    $null = Wait-For { !(Get-Process MaccyPlus -ErrorAction SilentlyContinue) } 15
-    if ($script:failed -and (Test-Path -LiteralPath (Join-Path $data 'logs'))) {
-        Get-ChildItem -LiteralPath (Join-Path $data 'logs') -File | ForEach-Object { "--- $($_.Name)"; Get-Content -LiteralPath $_.FullName -Tail 60 }
+    try {
+        if ($form) { $form.Dispose() }
+        & $app --quit | Out-Null
+        Check 'The app has ended' (Wait-For { !(Get-Process MaccyPlus -ErrorAction SilentlyContinue) } 15)
+        if ($script:failed -and (Test-Path -LiteralPath (Join-Path $data 'logs'))) {
+            Get-ChildItem -LiteralPath (Join-Path $data 'logs') -File | ForEach-Object { "--- $($_.Name)"; Get-Content -LiteralPath $_.FullName -Tail 60 }
+        }
+        $cleanup = Start-Process -FilePath $app -ArgumentList '--cleanup' -PassThru -Wait
+        Check 'It takes back what it registered in Windows' ($cleanup.ExitCode -eq 0)
+        if (Test-Path -LiteralPath $data) { Remove-Item -LiteralPath $data -Recurse -Force }
+        Check 'Its test data is gone' (!(Test-Path -LiteralPath $data))
+    } finally {
+        if ($before) { Set-Copy $before } else { [Windows.Forms.Clipboard]::Clear() }
+        Remove-Item -LiteralPath $ruleFile -Force
+        $listener.Stop(); $listener.Close(); $server.Dispose()
     }
-    if (Test-Path -LiteralPath $data) { Remove-Item -LiteralPath $data -Recurse -Force }
-    Remove-Item -LiteralPath $ruleFile -Force
-    if ($hadCopy) { Set-Copy $before } else { [Windows.Forms.Clipboard]::Clear() }
-    $listener.Stop(); $listener.Close(); $server.Dispose()
 }
 if ($script:failed) { "$($script:failed) checks failed."; exit 1 }
 'All checks passed.'
