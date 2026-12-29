@@ -51,7 +51,8 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         History = new(Store, Settings, services.Time, Log);
         Intake = new(services.Clipboard, History, Settings, Log);
         Engine = new(Rules, Registry, services.Shell, services.Notices, Log, services.Time, Intake.TakeIn, PutText,
-            contents => ClipText.PlainText(contents));
+            contents => ClipText.PlainText(contents),
+            refreshPlugins: () => Plugins!.ReloadIfChanged());
         var paths = new PathPolicy();
         BuiltinProviders.Register(Registry, services.Shell, paths, new NtfyProvider(http, Secrets, services.Notices, paths), Approvals,
             () => Settings.Current.TerminalApps);
@@ -186,6 +187,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         pasteWatch?.Dispose();
         Kit.Dispose();
         History.Dispose();
+        Rules.Dispose();
         Plugins.Dispose();
         http.Dispose();
         (services.Clipboard as IDisposable)?.Dispose();

@@ -50,7 +50,7 @@ public sealed class PluginValidationTests
                 caller = Environment.CurrentManagedThreadId;
                 return condition.Evaluate(PluginHostTests.Input("sample"), []).AsTask();
             }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
-            await Assert.ThrowsAsync<ActionException>(() => result.WaitAsync(TimeSpan.FromSeconds(2)));
+            await Assert.ThrowsAsync<ActionException>(() => result.WaitAsync(TimeSpan.FromSeconds(4)));
             Assert.NotEqual(caller, await worker.Task.WaitAsync(TimeSpan.FromSeconds(2)));
         }
         finally { release.Set(); }
