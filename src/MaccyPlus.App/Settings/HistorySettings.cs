@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using MaccyPlus.Core;
 using PadinaDesign;
 using static PadinaDesign.PD;
@@ -40,32 +41,54 @@ internal sealed partial class SettingsPages
     private PDPane Appearance()
     {
         var s = model.Settings.Current;
-        var reset = Small("Reset position", () => Set(x => x with { WindowPosition = new AppSettings().WindowPosition }));
-        var resetRow = new PDBlock(reset);
+        var defaultPosition = new AppSettings().WindowPosition;
+        var reset = PDButton.OnlyIcon(PDGlyph.Undo, "Reset position", () => Set(x => x with { WindowPosition = defaultPosition }),
+            PDButtonKind.Quiet);
         var screens = owner is null
             ? new[] { (0, "Active screen"), (1, "Display 1"), (2, "Display 2") }
             : [(0, "Active screen"), .. System.Windows.Forms.Screen.AllScreens.Select((_, index) => (index + 1, $"Display {index + 1}"))];
-        var screen = new PDPicker<int>("Screen", screens, s.PopupScreen, value => Set(x => x with { PopupScreen = value }));
-        void Position(PopupPosition value)
+        var positions = new List<((PopupPosition Position, int Screen) Value, string Words)>
         {
-            resetRow.Visibility = value == PopupPosition.LastPosition ? Visibility.Visible : Visibility.Collapsed;
-            screen.Visibility = (value is PopupPosition.Center or PopupPosition.LastPosition) && screens.Length > 2 ? Visibility.Visible : Visibility.Collapsed;
-        }
-        Position(s.PopupPosition);
-        var delay = new PDNumber("Preview delay", s.PreviewDelay, 200, 100_000, "ms",
+            ((PopupPosition.Cursor, 0), "Cursor"),
+            ((PopupPosition.StatusItem, 0), "Tray icon"),
+            ((PopupPosition.Window, 0), "Window center"),
+        };
+        foreach (var (position, label) in new[] { (PopupPosition.Center, "Screen center"), (PopupPosition.LastPosition, "Last position") })
+            positions.AddRange(screens.Select(screen => ((position, screen.Item1), screens.Length > 2 ? $"{label} ({screen.Item2})" : label))
+                .Take(screens.Length > 2 ? screens.Length : 1));
+        (PopupPosition Position, int Screen) initial = (s.PopupPosition, s.PopupScreen);
+        if (positions.All(option => option.Value != initial)) initial = (s.PopupPosition, 0);
+        var popup = Choice("Popup at", positions, initial, value =>
+        {
+            if (Set(x => x with
+                {
+                    PopupPosition = value.Position,
+                    PopupScreen = screens.Length > 2 && value.Position is (PopupPosition.Center or PopupPosition.LastPosition)
+                        ? value.Screen : x.PopupScreen,
+                })) UpdatePosition();
+        });
+        popup.MaxWidth = 225;
+        var positionRow = H(6, reset, popup);
+        UpdatePosition();
+        positionRow.Loaded += (_, _) => model.Changed += UpdatePosition;
+        positionRow.Unloaded += (_, _) => model.Changed -= UpdatePosition;
+        var delay = new PDNumber("Preview delay (ms)", s.PreviewDelay, 200, 100_000, "",
             value => { if (value is { } n) Set(x => x with { PreviewDelay = n }); }) { IsEnabled = s.OpenPreviewAutomatically };
-        var visibility = new PDPicker<SearchVisibility>("Show the search field", [
+        var visibility = Choice("Search field visibility", [
             (SearchVisibility.Always, "Always"), (SearchVisibility.DuringSearch, "During search"),
-        ], s.SearchVisibility, value => Set(x => x with { SearchVisibility = value })) { IsEnabled = s.ShowSearch };
-        var footerNote = Note("Open Settings from the tray icon menu when the footer is hidden.");
+        ], s.SearchVisibility, value => Set(x => x with { SearchVisibility = value }));
+        visibility.IsEnabled = s.ShowSearch;
+        var visibilitySwitch = Check("Show search field", s.ShowSearch, on =>
+        {
+            if (Set(x => x with { ShowSearch = on })) visibility.IsEnabled = on;
+        });
+        var footerNote = new PDBlock(Fill(Words("Press Ctrl+, in the pop-up to open Settings when the footer is hidden.",
+            PDFont.Small, PDColor.SecondaryInk),
+            left: Icon(PDGlyph.Warning, 12, PDColor.RoleInk(PDRole.Turn)).Margin(0, 0, 6)));
         footerNote.Visibility = s.ShowFooter ? Visibility.Collapsed : Visibility.Visible;
         return new(
             new PDGroup("",
-                new PDPicker<PopupPosition>("Popup at", [
-                    (PopupPosition.Cursor, "Cursor"), (PopupPosition.StatusItem, "Tray icon"), (PopupPosition.Window, "Window center"),
-                    (PopupPosition.Center, "Screen center"), (PopupPosition.LastPosition, "Last position"),
-                ], s.PopupPosition, value => { if (Set(x => x with { PopupPosition = value })) Position(value); }),
-                screen, resetRow,
+                CompactRow("Popup at", positionRow),
                 new PDPicker<PinTo>("Pin to", [(PinTo.Top, "Top"), (PinTo.Bottom, "Bottom")],
                     s.PinTo, value => Set(x => x with { PinTo = value })),
                 new PDNumber("Image height", s.ImageMaxHeight, 1, 200, "", value => { if (value is { } n) Set(x => x with { ImageMaxHeight = n }); }),
@@ -81,11 +104,7 @@ internal sealed partial class SettingsPages
             new PDGroup("",
                 Switch("Show special symbols", s.ShowSpecialSymbols, (x, on) => x with { ShowSpecialSymbols = on }),
                 Switch("Show recent copy in the tray icon tooltip", s.ShowRecentCopyInMenuBar, (x, on) => x with { ShowRecentCopyInMenuBar = on }),
-                Switch("Show search field", s.ShowSearch, (x, on) =>
-                {
-                    visibility.IsEnabled = on;
-                    return x with { ShowSearch = on };
-                }), visibility,
+                CompactRow("Show search field", H(8, visibility, visibilitySwitch)),
                 Switch("Show title before search field", s.ShowTitle, (x, on) => x with { ShowTitle = on }),
                 Switch("Show application icons", s.ShowApplicationIcons, (x, on) => x with { ShowApplicationIcons = on }),
                 Switch("Show hex color swatch", s.ShowHexColorSwatch, (x, on) => x with { ShowHexColorSwatch = on }),
@@ -94,6 +113,13 @@ internal sealed partial class SettingsPages
                     footerNote.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
                     return x with { ShowFooter = on };
                 }), footerNote));
+
+        void UpdatePosition()
+        {
+            var live = model.Settings.Current;
+            reset.Visibility = live.PopupPosition == PopupPosition.LastPosition ? Visibility.Visible : Visibility.Collapsed;
+            reset.IsEnabled = live.WindowPosition != defaultPosition;
+        }
     }
 
     private PDPane Advanced()

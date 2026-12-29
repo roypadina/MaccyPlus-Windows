@@ -1,6 +1,8 @@
+using System.Collections.Specialized;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using System.Windows.Media;
@@ -92,7 +94,7 @@ internal sealed class SettingsWindow : PDWindow
 
     private void FitPageWidth()
     {
-        const double least = 340;
+        const double least = 400;
         var needsScroll = scroller.ActualWidth > 0 && scroller.ActualWidth < least * TextScale;
         scroller.HorizontalScrollBarVisibility = needsScroll ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
         content.Pages.Width = needsScroll ? least : double.NaN;
@@ -169,22 +171,27 @@ internal sealed partial class SettingsPages : IDisposable
     private readonly AppModel model;
     private readonly Window? owner;
     private readonly IReadOnlyList<MarketplaceListing>? pictureMarketplaces;
+    private readonly bool pictureRelease;
+    private readonly IReadOnlyDictionary<string, (string Name, string Glyph)>? picturePrograms;
     private readonly CancellationTokenSource closed = new();
     private bool disposed;
 
     public SettingsPages(AppModel model, Window? owner = null, string page = "General", Guid? rule = null,
-        IReadOnlyList<MarketplaceListing>? pictureMarketplaces = null)
+        IReadOnlyList<MarketplaceListing>? pictureMarketplaces = null, bool pictureRelease = false,
+        IReadOnlyDictionary<string, (string Name, string Glyph)>? picturePrograms = null)
     {
         this.model = model;
         this.owner = owner;
         this.pictureMarketplaces = pictureMarketplaces;
+        this.pictureRelease = pictureRelease;
+        this.picturePrograms = picturePrograms;
         selectedRule = rule;
         Pages = new([
             new("General", "\uE713", General),
-            new("Storage", "\uEDA2", Storage),
+            new("Storage", "\uE7B8", Storage),
             new("Appearance", "\uE790", Appearance),
             new("Ignore", "\uE733", Ignore),
-            new("Advanced", "\uE115", Advanced),
+            new("Advanced", PDGlyph.Gear, Advanced),
             new("Actions", "\uE945", Actions),
             new("Plugins", "\uEA86", Plugins),
         ], page);
@@ -192,6 +199,7 @@ internal sealed partial class SettingsPages : IDisposable
         Pages.RowDefinitions.Add(new());
         foreach (UIElement child in Pages.Children) Grid.SetRowSpan(child, 2);
         Pages.SizeChanged += (_, e) => UseNarrowSidebar(e.NewSize.Width < 620);
+        UseSettingsIcons();
         model.Changed += ModelChanged;
         model.Rules.Changed += RulesChanged;
         model.Plugins.Changed += PluginsChanged;
@@ -201,6 +209,40 @@ internal sealed partial class SettingsPages : IDisposable
     public bool HasDraft => commandDrafts.Values.Any(draft => draft.IsDirty);
     public string? BusyWith => HasDraft ? "there are unsaved changes to a command" :
         pluginBusy ? "a plugin operation is still running" : null;
+
+    private void UseSettingsIcons()
+    {
+        if (Pages.Children[1] is not DockPanel sidebar || sidebar.Children.OfType<ListBox>().FirstOrDefault() is not { } list)
+            return;
+        SetIcons(list.Items.OfType<ListBoxItem>());
+        ((INotifyCollectionChanged)list.Items).CollectionChanged += (_, e) =>
+        {
+            if (e.NewItems is not null) SetIcons(e.NewItems.OfType<ListBoxItem>());
+        };
+
+        void SetIcons(IEnumerable<ListBoxItem> items)
+        {
+            foreach (var item in items)
+            {
+                var name = AutomationProperties.GetName(item);
+                if (name is not ("Ignore" or "Advanced") || item.Content is not DockPanel row ||
+                    row.Children.OfType<Border>().FirstOrDefault() is not { Child: TextBlock icon } circle)
+                    continue;
+                if (name == "Ignore")
+                {
+                    icon.RenderTransformOrigin = new Point(0.5, 0.5);
+                    icon.RenderTransform = new ScaleTransform(-1, 1);
+                    continue;
+                }
+                var ink = Pages.Open == name ? PDColor.OnAccent : PDColor.Accent;
+                var large = Icon(PDGlyph.Gear, 13, ink).Margin(3, 0, 0, 4);
+                var small = Icon(PDGlyph.Gear, 9, ink).Margin(0, 4, 3, 0);
+                (large.HorizontalAlignment, large.VerticalAlignment) = (HorizontalAlignment.Left, VerticalAlignment.Bottom);
+                (small.HorizontalAlignment, small.VerticalAlignment) = (HorizontalAlignment.Right, VerticalAlignment.Top);
+                circle.Child = new Grid { Children = { large, small } };
+            }
+        }
+    }
 
     private void UseNarrowSidebar(bool narrow)
     {

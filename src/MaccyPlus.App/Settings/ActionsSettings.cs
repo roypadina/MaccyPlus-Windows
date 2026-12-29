@@ -15,6 +15,8 @@ internal sealed partial class SettingsPages
     private PDList? ruleList;
     private Border? ruleDetail;
     private bool writingRules;
+    private static readonly Func<UIElement?> EnabledDot = () => Dot(true).Named("Enabled");
+    private static readonly Func<UIElement?> DisabledDot = () => Dot(false).Named("Disabled");
 
     private UIElement Actions()
     {
@@ -30,19 +32,18 @@ internal sealed partial class SettingsPages
             selectedRule = null;
             UpdateRuleList();
             ShowRule(fromTop: true);
-        }, moved: MoveRule)
-        {
-            Margin = new Thickness(20, 4, 0, 18),
-        };
+        }, moved: MoveRule);
+        list.Background = System.Windows.Media.Brushes.Transparent;
         ruleList = list;
         var detail = ruleDetail = new Border();
-        var tools = new PDFlow(6,
-            Small("Terminal apps…", () => ShowSheet("Terminal apps", 480, TerminalAppsSheet)),
-            Small("Restore Presets", RestorePresets, "Add the built-in rules that are missing"));
-        var left = Fill(list, bottom: new PDBlock(tools).Margin(20, 0, 0, 8));
+        var terminal = Small("Terminal apps…", () => ShowSheet("Terminal apps", 480, TerminalAppsSheet));
+        var presets = Small("Restore Presets", RestorePresets, "Add the built-in rules that are missing");
+        terminal.HorizontalAlignment = presets.HorizontalAlignment = HorizontalAlignment.Left;
+        var tools = V(4, Divider(), terminal, Divider(), presets).Margin(16, 0, 16, 8);
+        var left = Box(Fill(list, bottom: tools), PDColor.Soft, PDRadius.Group).Margin(24, 4, 0, 18);
         var body = new Grid
         {
-            ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(220) }, new ColumnDefinition() },
+            ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(244) }, new ColumnDefinition() },
             RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition() },
             Children = { left, detail },
         };
@@ -52,13 +53,13 @@ internal sealed partial class SettingsPages
         body.SizeChanged += (_, e) =>
         {
             var narrow = e.NewSize.Width < 610;
-            body.ColumnDefinitions[0].Width = new GridLength(narrow ? 0 : 220);
+            body.ColumnDefinitions[0].Width = new GridLength(narrow ? 0 : 244);
             Grid.SetColumn(left, narrow ? 1 : 0);
             Grid.SetRowSpan(left, narrow ? 1 : 2);
             Grid.SetRow(detail, narrow ? 1 : 0);
             Grid.SetRowSpan(detail, narrow ? 1 : 2);
-            left.MaxHeight = narrow ? 170 : double.PositiveInfinity;
-            list.Margin = new Thickness(20, 4, narrow ? 20 : 0, 2);
+            left.MaxHeight = narrow ? 220 : double.PositiveInfinity;
+            left.Margin = new Thickness(24, 4, narrow ? 24 : 0, narrow ? 6 : 18);
         };
         body.Unloaded += (_, _) =>
         {
@@ -74,7 +75,7 @@ internal sealed partial class SettingsPages
     {
         if (ruleList is null) return;
         ruleList.Set(model.Rules.Rules.Select(rule => new PDListItem(rule.Id.ToString(),
-            string.IsNullOrWhiteSpace(rule.Name) ? "New rule" : rule.Name, Glyph: rule.Enabled ? "●" : "○", Off: !rule.Enabled, Said: true)),
+            string.IsNullOrWhiteSpace(rule.Name) ? "New rule" : rule.Name, Sign: rule.Enabled ? EnabledDot : DisabledDot, Said: true)),
             selectedRule?.ToString());
     }
 
@@ -108,7 +109,7 @@ internal sealed partial class SettingsPages
         var pane = rule is null ? null : RuleEditor(rule);
         ruleDetail.Child = pane ?? (UIElement)new PDEmpty("Select a rule, or add one.",
             model.Rules.Problem ?? "Actions run on clipboard values that match a rule, from the popup's right-click menu, a global shortcut, or automatically on copy.",
-            "\uE945", PDRole.News);
+            "\uE945", PDRole.News) { VerticalAlignment = VerticalAlignment.Center };
         if (offset > 0) pane?.ScrollToVerticalOffset(offset);
     }
 
@@ -116,22 +117,23 @@ internal sealed partial class SettingsPages
     {
         var conditions = new List<UIElement?>
         {
-            new PDPicker<MatchMode>("Match mode", [(MatchMode.All, "Match ALL conditions"), (MatchMode.Any, "Match ANY condition")],
-                rule.MatchMode, value => EditRule(rule.Id, latest => latest with { MatchMode = value })),
+            Buttons(new PDSegments<MatchMode>("Match mode", [(MatchMode.All, "Match ALL conditions"), (MatchMode.Any, "Match ANY condition")],
+                rule.MatchMode, value => EditRule(rule.Id, latest => latest with { MatchMode = value }))),
         };
-        conditions.AddRange(rule.Conditions.SelectMany(condition => ConditionRows(rule.Id, condition)));
+        conditions.AddRange(rule.Conditions.Select(condition => ConditionRow(rule.Id, condition)));
         conditions.Add(Buttons(Small("Add Condition", () => EditAndShow(rule.Id,
             latest => latest with { Conditions = [.. latest.Conditions, NewCondition()] }), glyph: PDGlyph.Add)));
 
         var actions = new List<UIElement?>();
         if (rule.Actions.Count == 0) actions.Add(new PDNothing("No actions yet."));
-        for (var i = 0; i < rule.Actions.Count; i++) actions.AddRange(ActionRows(rule.Id, rule.Actions[i], i == 0));
+        for (var i = 0; i < rule.Actions.Count; i++) actions.Add(ActionRow(rule.Id, rule.Actions[i], i == 0));
         actions.Add(Buttons(Small("Add Action", () => EditAndShow(rule.Id,
             latest => latest with { Actions = [.. latest.Actions, NewAction()] }), glyph: PDGlyph.Add)));
 
         return new(
             new PDGroup("",
-                new PDField("Rule name", rule.Name, value => EditRule(rule.Id, latest => latest with { Name = value }), width: 220),
+                EditorField("Rule name", Entry("Rule name", rule.Name, "", value => EditRule(rule.Id, latest => latest with { Name = value })),
+                    240).Margin(16, 2, 16, 2),
                 new PDToggle("Enabled", rule.Enabled, on => EditRule(rule.Id, latest => latest with { Enabled = on }))),
             new PDGroup("Conditions", [.. conditions]),
             new PDGroup("Actions", "The top action is the default.", null, [.. actions]),
@@ -141,82 +143,101 @@ internal sealed partial class SettingsPages
             new PDGroup("", DefaultShortcut()));
     }
 
-    private IEnumerable<UIElement> ConditionRows(Guid ruleId, RuleCondition condition)
+    private UIElement ConditionRow(Guid ruleId, RuleCondition condition)
     {
         var options = Providers(ProviderKind.Condition).ToArray();
         var descriptor = options.FirstOrDefault(d => d.Id == condition.Provider);
-        yield return ProviderPicker("Condition", condition.Provider, options, value => EditAndShow(ruleId,
-            rule => rule with { Conditions = [.. rule.Conditions.Select(c => c.Id == condition.Id && c.Provider == condition.Provider
-                ? c with { Provider = value, Params = [] } : c)] }));
-        foreach (var field in Fields(descriptor, condition.Params, (key, value) => EditRule(ruleId, rule => rule with
+        var header = ProviderHeader("Condition", condition.Provider, descriptor, options, 158,
+            value => EditAndShow(ruleId, rule => rule with
+            {
+                Conditions = [.. rule.Conditions.Select(c => c.Id == condition.Id && c.Provider == condition.Provider
+                    ? c with { Provider = value, Params = [] } : c)],
+            }),
+            Trash("Remove Condition", () => EditAndShow(ruleId, rule => rule with
+            {
+                Conditions = [.. rule.Conditions.Where(c => c.Id != condition.Id)],
+            })));
+        var fields = Fields(descriptor, condition.Params, 240, (key, value) => EditRule(ruleId, rule => rule with
         {
             Conditions = [.. rule.Conditions.Select(c => c.Id == condition.Id && c.Provider == condition.Provider
                 ? c with { Params = WithParam(c.Params, key, value) } : c)],
-        }))) yield return field;
-        yield return Buttons(ProviderInfo(descriptor),
-            Small("Remove Condition", () => EditAndShow(ruleId, latest => latest with
-            {
-                Conditions = [.. latest.Conditions.Where(c => c.Id != condition.Id)],
-            }), glyph: PDGlyph.Remove));
+        })).ToArray();
+        return V(0, header, fields.Length == 0 ? null : InsetRows(fields, indent: 32, leadingDivider: true));
     }
 
-    private IEnumerable<UIElement> ActionRows(Guid ruleId, ActionConfig action, bool isDefault)
+    private UIElement ActionRow(Guid ruleId, ActionConfig action, bool isDefault)
     {
         var options = Providers(ProviderKind.Action).ToArray();
         var descriptor = options.FirstOrDefault(d => d.Id == action.Provider);
-        yield return ProviderPicker("Action", action.Provider, options, value =>
+        var header = ProviderHeader("Action", action.Provider, descriptor, options, 200, value =>
         {
             if (EditAction(ruleId, action, latest => latest with { Provider = value, Params = [] }))
             {
                 commandDrafts.Remove(action.Id);
                 ShowRule();
             }
-        });
-        foreach (var field in Fields(descriptor, action.Params,
-                     (key, value) => EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, key, value) })))
-            yield return field;
-        if (action.Provider == "builtin.ntfy") yield return Password(ruleId, action);
-        if (action.Provider == BuiltinProviders.RunCommandId) yield return Command(ruleId, action);
-        yield return Shortcut("Shortcut", action.Shortcut,
-            value => EditAction(ruleId, action, latest => latest with { Shortcut = value }), new(HotkeyPurpose.RuleAction, action.Id),
-            "Runs this action on the current clip, regardless of rules.");
-        yield return Buttons(ProviderInfo(descriptor),
-            isDefault ? new PDPill("Default", "\uE735", PDRole.News) :
+        }, H(6, isDefault ? new PDPill("Default", "\uE735", PDRole.News) :
                 Small("Make Default", () => EditAndShow(ruleId, rule => rule with
                 {
                     Actions = [.. rule.Actions.Where(a => a.Id == action.Id), .. rule.Actions.Where(a => a.Id != action.Id)],
-                }), glyph: "\uE734"),
-            Small("Remove Action", () =>
+                })),
+            Trash("Remove Action", () =>
             {
                 if (EditRule(ruleId, rule => rule with { Actions = [.. rule.Actions.Where(a => a.Id != action.Id)] }))
                 {
                     commandDrafts.Remove(action.Id);
                     ShowRule();
                 }
-            }, glyph: PDGlyph.Remove));
+            })));
+
+        var fields = Fields(descriptor, action.Params, 300,
+            (key, value) => EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, key, value) })).ToList();
+        if (action.Provider == BuiltinProviders.NtfyId) fields.Add(Password(ruleId, action));
+        if (action.Provider == BuiltinProviders.RunCommandId) fields.Add(Command(ruleId, action).Margin(-16, 0, -16, 0));
+        fields.Add(Shortcut("Shortcut", action.Shortcut,
+            value => EditAction(ruleId, action, latest => latest with { Shortcut = value }), new(HotkeyPurpose.RuleAction, action.Id),
+            "Runs this action on the current clip, regardless of rules.").Margin(-16, 0, -16, 0));
+        return V(0, header, InsetRows(fields, indent: 32, leadingDivider: true));
     }
 
     private IEnumerable<ProviderDescriptor> Providers(ProviderKind kind) =>
         (kind == ProviderKind.Action
             ? model.Registry.Actions.Select(item => item.Descriptor)
-            : model.Registry.Conditions.Select(item => item.Descriptor)).OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase);
+            : model.Registry.Conditions.Select(item => item.Descriptor))
+        .Select(WindowsProviderWords).OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase);
 
-    private PDLine ProviderPicker(string title, string provider, IReadOnlyList<ProviderDescriptor> options, Action<string> changed)
+    private FrameworkElement ProviderHeader(string title, string provider, ProviderDescriptor? descriptor,
+        IReadOnlyList<ProviderDescriptor> options, double width, Action<string> changed, FrameworkElement remove)
     {
         var values = options.Where(BuiltinProviders.ShowInPicker).Select(item => (item.Id, item.Name)).ToList();
         var known = values.Any(item => item.Id == provider);
-        if (!known) values.Add((provider, options.FirstOrDefault(item => item.Id == provider)?.Name ?? provider));
-        var row = new PDPicker<string>(title, values, provider, changed);
-        row.Box.MaxWidth = 225;
-        if (!known) row.Problem = provider == BuiltinProviders.RunShortcutId
-            ? "Apple Shortcuts is unavailable on Windows." : "This provider is unavailable. Its parameters are kept.";
-        return row;
+        if (!known) values.Add((provider, descriptor?.Name ?? provider));
+        var picker = Choice(title, values, provider, changed).Tip(descriptor?.Description ?? provider);
+        var info = ProviderInfo(descriptor);
+        var help = new Border { Child = info, HorizontalAlignment = HorizontalAlignment.Left }.Margin(4);
+        Grid.SetColumn(help, 1);
+        Grid.SetColumn(remove, 2);
+        var header = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new() { Width = new GridLength(2, GridUnitType.Star), MaxWidth = width },
+                new() { MinWidth = info?.Width + 4 ?? 0 },
+                new() { Width = GridLength.Auto },
+            },
+            Children = { picker, help, remove },
+        }.Margin(16, 3, 16, 3);
+        if (known) return header;
+        var problem = provider == BuiltinProviders.RunShortcutId ? "Apple Shortcuts is unavailable on Windows." :
+            "This provider is unavailable. Its parameters are kept.";
+        System.Windows.Automation.AutomationProperties.SetItemStatus(picker, problem);
+        return V(0, header, ProblemLine(problem).Margin(16, 0, 16, 4));
     }
 
-    private UIElement? ProviderInfo(ProviderDescriptor? descriptor) => descriptor?.LongHelp is { Length: > 0 } help
+    private PDButton? ProviderInfo(ProviderDescriptor? descriptor) => descriptor?.LongHelp is { Length: > 0 } help
         ? PDButton.OnlyIcon(PDGlyph.Info, $"About {descriptor.Name}", () => PDWindow.Tell(owner, descriptor.Name, help)) : null;
 
-    private IEnumerable<UIElement> Fields(ProviderDescriptor? descriptor, JsonObject parameters, Action<string, string?> set)
+    private IEnumerable<UIElement> Fields(ProviderDescriptor? descriptor, JsonObject parameters, double width, Action<string, string?> set)
     {
         var specs = descriptor?.Params ?? [];
         foreach (var spec in specs)
@@ -226,31 +247,28 @@ internal sealed partial class SettingsPages
             {
                 case ParamKind.Text:
                 case ParamKind.BundleId:
-                    if (spec.Kind == ParamKind.BundleId)
-                    {
-                        var field = new PDField(spec.Label, value, text => set(spec.Key, text), spec.Placeholder ?? "", width: 190);
-                        var choose = Small("Choose…", () => ChooseProgram(program => field.Box.Text = program,
-                            allowAppId: descriptor?.Id == "builtin.openInApp"), "Choose a program").Named($"Choose {spec.Label}");
-                        yield return field;
-                        yield return Buttons(choose);
-                    }
-                    else yield return new PDField(spec.Label, value, text => set(spec.Key, text), spec.Placeholder ?? "", width: 220);
+                    var field = Entry(spec.Label, value, spec.Placeholder ?? "", text => set(spec.Key, text));
+                    var choose = spec.Kind == ParamKind.BundleId
+                        ? Small("Choose…", () => ChooseProgram(program => field.Text = program,
+                            allowAppId: descriptor?.Id == "builtin.openInApp"), "Choose a program").Named($"Choose {spec.Label}")
+                        : null;
+                    yield return EditorField(spec.Label, field, width, choose?.Margin(8));
                     break;
                 case ParamKind.ValueKind:
                     yield return ParamPicker(spec, value, Enum.GetValues<ValueKind>().Select(kind => (ValueClassifier.Key(kind), kind switch
                     {
                         ValueKind.Url => "URL", ValueKind.Email => "Email", ValueKind.Phone => "Phone number",
                         ValueKind.FilePath => "File path", ValueKind.ColorHex => "Hex color", _ => kind.ToString(),
-                    })), set);
+                    })), set, width);
                     break;
                 case ParamKind.PathType:
-                    yield return ParamPicker(spec, value, [("file", "File"), ("folder", "Folder")], set);
+                    yield return ParamPicker(spec, value, [("file", "File"), ("folder", "Folder")], set, width);
                     break;
-                case ParamKind.Secret when descriptor?.Id != "builtin.ntfy":
-                    yield return new PDLine(spec.Label, value.Length > 0 ? "Stored secret" : "No secret set");
+                case ParamKind.Secret when descriptor?.Id != BuiltinProviders.NtfyId:
+                    yield return DisplayParam(spec.Label, value.Length > 0 ? "Stored secret" : "No secret set");
                     break;
                 case ParamKind.Command when descriptor?.Id != BuiltinProviders.RunCommandId:
-                    yield return new PDLine(spec.Label, value);
+                    yield return DisplayParam(spec.Label, value);
                     break;
             }
         }
@@ -260,67 +278,62 @@ internal sealed partial class SettingsPages
             var words = key.Equals("password", StringComparison.OrdinalIgnoreCase) ||
                 value is JsonValue text && text.TryGetValue<string>(out var raw) && Secrets.IsReference(raw)
                 ? "Stored secret" : value?.ToJsonString() ?? "null";
-            yield return new PDLine(key, words);
+            yield return DisplayParam(key, words);
         }
     }
 
-    private static PDLine ParamPicker(ParamSpec spec, string value, IEnumerable<(string Value, string Words)> options, Action<string, string?> set)
+    private static FrameworkElement DisplayParam(string name, string value) =>
+        V(2, Words(name, PDFont.BodyStrong), Words(value, PDFont.Small, PDColor.SecondaryInk)).Margin(0, 5, 0, 5);
+
+    private static FrameworkElement ParamPicker(ParamSpec spec, string value, IEnumerable<(string Value, string Words)> options,
+        Action<string, string?> set, double width)
     {
         var items = options.ToList();
         if (value.Length == 0) value = spec.Placeholder ?? items[0].Value;
         if (items.All(item => item.Value != value)) items.Add((value, value));
-        return new PDPicker<string>(spec.Label, items, value, next => set(spec.Key, next));
+        return EditorField(spec.Label, Choice(spec.Label, items, value, next => set(spec.Key, next)), width);
     }
 
-    private PDBlock Password(Guid ruleId, ActionConfig action)
+    private FrameworkElement Password(Guid ruleId, ActionConfig action)
     {
-        var stored = Parameter(action.Params, "password").Length > 0;
-        var secret = new PDSecret("Password", _ => { }, stored ? "Leave blank to keep" : "Password or token (optional)", width: 220);
-        PDButton save = null!, remove = null!;
-        save = Small("Save Password", Save);
-        remove = Small("Remove", () =>
+        var password = new PasswordBox();
+        PDButton remove = null!;
+        remove = Trash("Remove stored password", () =>
         {
-            if (!EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, "password", null) })) return;
-            SetStored(false);
-        }).Named("Remove stored password");
-        secret.Box.PasswordChanged += (_, _) =>
-        {
-            using var secretValue = secret.Box.SecurePassword;
-            save.IsEnabled = secretValue.Length > 0;
-        };
-        secret.Box.PreviewKeyDown += (_, e) =>
+            if (EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, "password", null) }))
+                SetStored(false);
+        });
+        password.PreviewKeyDown += (_, e) =>
         {
             if (e.Key != Key.Enter) return;
             e.Handled = true;
             Save();
         };
-        secret.Box.LostKeyboardFocus += (_, _) =>
+        password.LostKeyboardFocus += (_, _) =>
         {
-            // A click on Remove discards the input as well as the stored secret.
-            if (!remove.IsMouseOver) Save();
+            if (!remove.IsMouseOver || Mouse.LeftButton != MouseButtonState.Pressed) Save();
         };
-        SetStored(stored);
-        return new PDBlock(V(4, secret, new PDFlow(6, save, remove)));
+        SetStored(Parameter(action.Params, "password").Length > 0);
+        return EditorField("Password", password, 300, remove.Margin(4));
 
         void Save()
         {
-            var typed = secret.Box.Password;
+            var typed = password.Password;
             if (typed.Length == 0) return;
-            if (!EditAction(ruleId, action, latest => latest with
+            if (EditAction(ruleId, action, latest => latest with
             {
                 Params = WithParam(latest.Params, "password",
                     model.Secrets.Protect(typed, Parameter(latest.Params, "server"), Parameter(latest.Params, "username"))),
-            })) return;
-            SetStored(true);
+            })) SetStored(true);
         }
 
         void SetStored(bool value)
         {
-            secret.Box.Clear();
-            PDHint.SetText(secret.Box, value ? "Leave blank to keep" : "Password or token (optional)");
-            secret.Box.Named("Password", value ? "Leave blank to keep the stored password." : "Password or token (optional)");
-            save.IsEnabled = false;
-            remove.IsEnabled = value;
+            password.Clear();
+            var hint = value ? "Leave blank to keep" : "Password or token (optional)";
+            PDHint.SetText(password, hint);
+            password.Named("Password", hint);
+            remove.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -382,12 +395,12 @@ internal sealed partial class SettingsPages
         void Refresh()
         {
             var apps = model.Settings.Current.TerminalApps.OfType<string>().ToArray();
-            group.Set(apps.Length == 0 ? [new PDNothing("No terminal apps configured.")] : [.. apps.Select(app =>
-                new PDLine(app, control: PDButton.OnlyIcon(PDGlyph.Remove, $"Remove {app}", () =>
+            group.Set(apps.Length == 0 ? new PDNothing("No terminal apps configured.") : InsetRows(apps.Select(app =>
+                Fill(Words(app, PDFont.BodyStrong), right: Trash($"Remove {app}", () =>
                 {
                     Set(x => x with { TerminalApps = Remove(x.TerminalApps, app) });
                     Refresh();
-                })))]);
+                })).Margin(0, 2, 0, 2))));
         }
         Refresh();
         var add = Small("Add…", () => ChooseProgram(app =>
@@ -400,8 +413,13 @@ internal sealed partial class SettingsPages
             Set(x => x with { TerminalApps = [.. TerminalApps.Defaults] });
             Refresh();
         });
-        return new PDSetupSheet("Terminal apps", "Copies from these apps count as coming from a terminal (the “From terminal” condition).",
-            group, [new PDButton("Done", close, "", PDButtonKind.Filled).Default().Cancel()], leading: new PDFlow(6, add, reset));
+        var sheet = Sheet("Terminal apps", "Copies from these apps count as coming from a terminal (the “From terminal” condition).",
+            group, [new PDButton("Done", close, "", PDButtonKind.Filled).Default().Cancel()], new PDFlow(6, add, reset),
+            wash: true, scroll: true);
+        var factor = owner is SettingsWindow settings ? settings.TextScale : 1;
+        var room = owner is null ? 480 : PDScreen.Room(owner).Height;
+        sheet.MaxHeight = Math.Clamp(room - 40, 1, 440) / factor;
+        return sheet;
     }
 
     private bool UpdateRules(Action<List<ActionRule>> edit)
@@ -442,7 +460,8 @@ internal sealed partial class SettingsPages
         if (EditRule(ruleId, edit)) ShowRule();
     }
 
-    private static PDBlock Buttons(params UIElement?[] buttons) => new(new PDFlow(6, buttons));
+    private static PDBlock Buttons(params UIElement?[] buttons) => new(new PDFlow(6, buttons))
+        { Padding = new Thickness(16, 4, 16, 4) };
     private static RuleCondition NewCondition() => new() { Provider = "builtin.kind", Params = new() { ["kind"] = "url" } };
     private static ActionConfig NewAction() => new() { Provider = "builtin.openURL" };
     private static string Parameter(JsonObject p, string key) =>
