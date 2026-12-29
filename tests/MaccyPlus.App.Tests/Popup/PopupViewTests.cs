@@ -99,6 +99,28 @@ public sealed class PopupViewTests
         });
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheWindowIsAsHighAsAShortHistory(bool footer)
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            sample.Model.Settings.Update(s => s with { ShowFooter = footer });
+            for (var i = 0; i < 5; i++) sample.Add($"Sample clip {i}", "notepad.exe");
+            var view = new PopupView(sample.Model, picture: true);
+            view.Begin(false, ItemModifiers.None);
+            using var rendered = new HiddenView(view, 450, view.DesiredHeight);
+
+            var list = Ui.Find<ListBox>(view, "Clipboard history");
+            var scroll = (ScrollViewer)list.Template.FindName("PART_ScrollViewer", list);
+            Assert.True(scroll.ScrollableHeight == 0, $"The list misses {scroll.ScrollableHeight} of {scroll.ExtentHeight}.");
+            Assert.InRange(scroll.ViewportHeight - scroll.ExtentHeight, 0, 6);
+            view.End();
+        });
+    }
+
     [Fact]
     public void SearchKeepsTheFirstTitleMatchBoldBesideALongLabel()
     {
