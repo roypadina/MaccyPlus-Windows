@@ -13,6 +13,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Run this with -STA.' }
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false  # what the command writes
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace EndToEnd -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, System.UIntPtr extra);
@@ -228,6 +229,25 @@ try {
     Send-Keys $alt, 0x73
     Check 'Alt+F4 closes Settings, and the app goes on' ((Wait-For { (& $title) -ne 'MaccyPlus Settings' } 5) -and (Test-Answers))
 
+    # What an agent's shell does, with the lines of the maccyplus-clipboard skill.
+    $env:CLAUDE_CODE_SESSION_ID = 'sample-1234567890'
+    $agentText = "SELECT `"$hebrew`"`nFROM orders WHERE note = `"open`";"
+    $shells = [ordered]@{ 'Windows PowerShell' = { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/agent.ps1" } }
+    if (Get-Command pwsh -ErrorAction SilentlyContinue) { $shells['PowerShell 7'] = { pwsh -NoProfile -File "$PSScriptRoot/agent.ps1" } }
+    $bash = Join-Path $env:ProgramFiles 'Git/bin/bash.exe'
+    if (Test-Path -LiteralPath $bash) { $shells['Git Bash'] = { & $bash "$PSScriptRoot/agent.sh" } }
+    foreach ($shell in $shells.Keys) {
+        & $shells[$shell] | Out-Null
+        $added = $LASTEXITCODE -eq 0
+        $clip = (& $cli history list --full --limit 1 | Out-String | ConvertFrom-Json) | ForEach-Object { $_ } | Select-Object -First 1
+        Check "$shell leaves a whole text with label and note" ($added -and $clip.text.Replace("`r", '').TrimEnd() -ceq $agentText -and
+            $clip.label.EndsWith([char]0xB7 + 'sample-1') -and $clip.note.Contains([char]0x2192 + ' prod (read-only)'))
+        & $cli history delete $clip.id | Out-Null
+    }
+    if ($bash -and $clip) { Check 'Git Bash leaves a note that starts with a slash as it is' (!$shells.Contains('Git Bash') -or $clip.note.StartsWith('/api/orders')) }
+    $userPath = { @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains (Join-Path $Program 'bin') }
+    Check 'New terminals find the command by its name' (& $userPath)
+
     # A rule that runs by itself: once for each new copy, never for the start, the app's own writes or private copies.
     [IO.File]::WriteAllText($ruleFile, @"
 { "name": "Send samples at once",
@@ -250,6 +270,8 @@ try {
     Check 'Private copies and the app''s own writes are not sent' ($got.Count -eq 0)
 
     Stop-Own 'The app quits when asked'
+    & $cli history list 2>$null | Out-Null
+    Check 'The command says 2 when the app is closed' ($LASTEXITCODE -eq 2)
     Set-Copy (New-TextCopy 'Auto while it was closed')
     Start-Process -FilePath $app -ArgumentList '--background'
     Check 'It starts again' (Wait-For { Test-Answers } 30)
@@ -268,7 +290,7 @@ try {
             Get-ChildItem -LiteralPath (Join-Path $data 'logs') -File | ForEach-Object { "--- $($_.Name)"; Get-Content -LiteralPath $_.FullName -Tail 60 }
         }
         $cleanup = Start-Process -FilePath $app -ArgumentList '--cleanup' -PassThru -Wait
-        Check 'It takes back what it registered in Windows' ($cleanup.ExitCode -eq 0)
+        Check 'It takes back what it registered in Windows' ($cleanup.ExitCode -eq 0 -and !(@([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains (Join-Path $Program 'bin')))
         if (Test-Path -LiteralPath $data) { Remove-Item -LiteralPath $data -Recurse -Force }
         Check 'Its test data is gone' (!(Test-Path -LiteralPath $data))
     } finally {

@@ -15,6 +15,7 @@ internal static class Cleanup
         {
             (SignIn().TurnOff, "Could not turn off start at sign-in."),
             (ToastNotificationManagerCompat.Uninstall, "Could not remove Windows notification registration."),
+            (KitParts.TakeFromPath, "Could not take the maccyplus command out of PATH."),
             (PluginAppContainer.RemoveAll, "Could not remove the plugin containers."),
         })
         {

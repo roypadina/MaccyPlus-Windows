@@ -4,6 +4,7 @@ using System.Security;
 using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using MaccyPlus.App.Platform;
 using MaccyPlus.Core;
 using PadinaDesign;
 using PadinaKit;
@@ -17,7 +18,7 @@ internal sealed class KitParts : IDisposable
     public const string SupporterNote = "Tipped on Ko-fi? Add your Ko-fi name and your request goes to the front of my queue.";
     private static readonly Uri TipAddress = new("https://ko-fi.com/roypadina");
     internal const int Build = 1;
-    private const string Installed = "installedAt", Picks = "picks", Actions = "actions", Welcome = "didShowWelcome";
+    private const string Installed = "installedAt", Picks = "picks", Actions = "actions", Welcome = "didShowWelcome", OnPath = "pathFolder";
 
     private readonly AppModel model;
     private readonly bool preview;
@@ -89,10 +90,33 @@ internal sealed class KitParts : IDisposable
         return ReadSignIn();
     }
 
+    /// <summary>`maccyplus` by its name in every new terminal. Once: a user who takes it out of PATH keeps it out.</summary>
+    private void AddToPath()
+    {
+        if (preview || UserPath.Tools is not { } tools || store.Text(OnPath) == tools) return;
+        try
+        {
+            UserPath.Add(tools);
+            store.Set(OnPath, tools);
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            model.Log.Error($"The command was not added to PATH ({e.GetType().Name}).");
+        }
+    }
+
+    public static void TakeFromPath()
+    {
+        if (UserPath.Tools is not { } tools) return;
+        UserPath.Remove(tools);
+        new KitStore(System.IO.Path.Combine(FileLog.DataDirectory, "kit.json")).Set(OnPath, (string?)null); // a new install adds it again
+    }
+
     public async Task Begin(StartOptions options, bool ranBefore)
     {
         var now = DateTimeOffset.UtcNow;
         if (store.Date(Installed) is null) store.Set(Installed, now);
+        AddToPath();
         if (!options.Quiet) updateWindow = new(Updater);
         await ApplyOutcome(options);
         if (disposed) return;

@@ -42,7 +42,7 @@ Text becomes the message. Pictures go as PNG attachments. When you send copied f
 
 ## Command line
 
-The installed console tool is at `%LOCALAPPDATA%\Programs\MaccyPlus\bin\maccyplus.exe`. In PowerShell:
+The installed console tool is `maccyplus`. MaccyPlus adds its folder to your PATH at its first start, so new terminals find it by name, and takes it out when you uninstall. The file is `%LOCALAPPDATA%\Programs\MaccyPlus\bin\maccyplus.exe`. In PowerShell:
 
 ```powershell
 $bin = "$env:LOCALAPPDATA\Programs\MaccyPlus\bin\maccyplus.exe"
