@@ -72,7 +72,7 @@ internal static class PluginAppContainer
                     try { Delete(name, catalog); }
                     catch (Exception e) when (e is IOException or Win32Exception) { failure ??= e; }
             if (failure is not null) throw failure;
-            Registry.CurrentUser.DeleteSubKeyTree(@"Software\MaccyPlus", throwOnMissingSubKey: false);
+            Registry.CurrentUser.DeleteSubKeyTree(Catalog, throwOnMissingSubKey: false);
         }
     }
 

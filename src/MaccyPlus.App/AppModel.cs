@@ -30,6 +30,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     private PopupWindow? popup;
     private PasteTarget target;
     private Action? stopTaking;
+    private int pasting;
     private bool recordingShortcut, disposed;
 
     public AppModel(AppServices services, KitApp? pictureApp = null)
@@ -59,6 +60,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         Plugins.Changed += (_, _) => OnUi(RulesChanged);
         Intake.Taken += Taken;
         Engine.Usage += Kit.CountAction;
+        Engine.Refused += Kit.DropPending;
         Store.WriteFailed += () => Notices.Show("The history could not be saved. New clips stay only until MaccyPlus quits.");
         services.Clipboard.Changed += ClipboardChanged;
         if (pasteWatch is not null) pasteWatch.Pasted += Pasted;
@@ -90,7 +92,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     public bool ShowsWindow => popup?.IsVisible == true || Application.Current.Windows.OfType<Window>().Any(w => w.IsVisible);
 
     /// <summary>What an update has to wait for, in words the user reads.</summary>
-    public string? BusyWith => running.Count > 0 ? "an action is still running" : SettingsWindow.BusyWith ?? ItemEditorWindow.BusyWith;
+    public string? BusyWith => running.Count > 0 ? "an action is still running" : pasting > 0 ? "a paste is still running" : SettingsWindow.BusyWith ?? ItemEditorWindow.BusyWith;
 
     /// <summary>Why nothing is recorded now; null: copies are recorded.</summary>
     public string? NotRecording => Settings.Broken ? "MaccyPlus can't read its settings, so nothing is recorded." :
@@ -124,7 +126,8 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         else if (options.Action == StartAction.Open)
         {
             Kit.Guide.UserOpenedApp();
-            OpenPopup();
+            if (!Kit.WelcomeShown && options.UpdateFailed is null) ShowWelcome();
+            else OpenPopup();
         }
     }
 
@@ -201,9 +204,19 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         if (action == ItemAction.Unknown) return;
         var into = target;
         ClosePopup();
-        if (!await Put(clip, action == ItemAction.PasteWithoutFormatting || ItemActions.RemoveFormatting(modifiers, Settings.Current))) return;
-        Kit.CountPick();
-        if (action != ItemAction.Copy) await services.Paste(into, services.Clipboard.Sequence);
+        if (!await Put(clip, action == ItemAction.PasteWithoutFormatting || ItemActions.RemoveFormatting(modifiers, Settings.Current)))
+        {
+            Kit.DropPending();
+            return;
+        }
+        Kit.CountPick(settled: action == ItemAction.Copy || await Paste(into));
+    }
+
+    private async Task<bool> Paste(PasteTarget into)
+    {
+        pasting++;
+        try { return await services.Paste(into, services.Clipboard.Sequence); }
+        finally { pasting--; }
     }
 
     /// <summary>Several clips, one after the other: each paste puts the next one on the clipboard.</summary>
@@ -221,7 +234,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         Stack = new(clips, modifiers, Settings.Current);
         Tell();
         if (!await Put(clips[0], Stack.RemoveFormatting)) { EndStack(); return; }
-        if (Stack?.PasteFirstImmediately == true && await services.Paste(into, services.Clipboard.Sequence)) Pasted();
+        if (Stack?.PasteFirstImmediately == true && await Paste(into)) Pasted();
     }
 
     public void EndStack()
@@ -272,6 +285,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     public void Run(ActionEngine.ResolvedAction action, Clip clip)
     {
         ClosePopup();
+        Kit.MakeWay();
         Track(Engine.Run(action.Config, clip, services.Clipboard.Sequence, quit.Token));
     }
 
@@ -325,6 +339,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     private void Pressed(HotkeySlot slot)
     {
         if (IsEnding) return;
+        Kit.MakeWay();
         switch (slot.Purpose)
         {
             case HotkeyPurpose.Popup: ShortcutPopup(); break;
@@ -363,7 +378,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
 
     public void ShowAbout() { ClosePopup(); AboutWindow.Show(this); }
     public void ShowWelcome() { ClosePopup(); Kit.MarkWelcomeShown(); Welcome.Show(this); }
-    public void EditItem(Clip clip) { ClosePopup(); ItemEditorWindow.Show(this, clip); }
+    public void EditItem(Clip clip) { ClosePopup(); Kit.MakeWay(); ItemEditorWindow.Show(this, clip); }
 
     /// <summary>Clears unpinned clips, or all of them. The caller has asked the user.</summary>
     public async Task Clear(bool all)

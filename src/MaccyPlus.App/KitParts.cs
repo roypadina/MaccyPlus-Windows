@@ -35,7 +35,7 @@ internal sealed class KitParts : IDisposable
         App = pictureApp ?? KitApp.From(typeof(KitParts).Assembly, "MaccyPlus", Slug, Repository, model.DataFolder);
         store = preview ? new KitStore(null) : KitStore.For(App);
         Updater = new(App, store, UpdateWindow.Host(Application.Current, () => model.BusyWith ?? Cards?.Report.BusyWith, model.FinishWork, model.Quit));
-        Usage = new(App, store, Build, () => Updater.ForUsageData, appSettings: () => UsageFacts.Settings(model));
+        Usage = new(App, store, Build, () => Updater.ForUsageData, KitApps.UninstallKeys, appSettings: () => UsageFacts.Settings(model));
         Guide = new(App, store, new(GuidePages.Tour, GuidePages.News, () => model.ShowsWindow || model.BusyWith is not null));
         Guide.OpenedByUser += news =>
         {

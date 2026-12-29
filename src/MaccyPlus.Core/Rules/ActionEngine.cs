@@ -18,6 +18,8 @@ public sealed class ActionEngine(
 
     /// <summary>Increments ruleActions or ruleActionFailed by one.</summary>
     public event Action<string>? Usage;
+    /// <summary>Nothing was done: the user hears a beep.</summary>
+    public event Action? Refused;
 
     public PluginInput Input(Clip clip, bool automatic = false, bool fromNtfyClient = false)
     {
@@ -162,6 +164,7 @@ public sealed class ActionEngine(
             CopyState.Unreadable => "Another program is using the clipboard, so nothing was done",
             _ => "There is nothing on the clipboard to use",
         };
+        Refused?.Invoke();
         notices.Beep();
         notices.Show(reason);
         return null;
@@ -211,6 +214,7 @@ public sealed class ActionEngine(
     {
         log.Error($"Could not run a rule action ({failure.GetType().Name}).");
         if (count) Count("ruleActionFailed");
+        else Refused?.Invoke();
         notices.Beep();
         if (!alreadyNotified)
             notices.Show(failure is ActionException ? failure.Message : "Could not run this action");
