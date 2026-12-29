@@ -127,9 +127,11 @@ public sealed class HistoryClient(string name, Func<bool>? isAppRunning = null)
         if (!IsAvailable()) return null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(HistoryPipe.Timeout);
-        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, HistoryPipe.Options, TokenImpersonationLevel.Identification);
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut,
+            OperatingSystem.IsWindows() ? PipeOptions.Asynchronous : HistoryPipe.Options, TokenImpersonationLevel.Identification);
         try { await pipe.ConnectAsync(deadline.Token); }
         catch (OperationCanceledException) when (!stop.IsCancellationRequested) { return null; }
+        if (OperatingSystem.IsWindows()) WindowsLocalPipe.CheckOwner(pipe);
         try
         {
             await HistoryPipe.Write(pipe, request, deadline.Token);
@@ -168,12 +170,21 @@ internal static class WindowsLocalPipe
         return WaitNamedPipe(@"\\.\pipe\" + name, 1) || Marshal.GetLastWin32Error() != fileNotFound;
     }
 
+    /// <summary>Refuses a pipe that another user made. PipeOptions.CurrentUserOnly compares the default owners
+    /// of the two processes instead, and Git Bash changes that owner for the programs it starts.</summary>
+    public static void CheckOwner(PipeStream pipe)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        if (identity.User is not { } user || !user.Equals(pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier))))
+            throw new UnauthorizedAccessException();
+    }
+
     public static NamedPipeServerStream Create(string name)
     {
         using var identity = WindowsIdentity.GetCurrent();
         var user = identity.User ?? throw new UnauthorizedAccessException();
         var security = new PipeSecurity();
-        security.SetOwner(identity.Owner ?? user);
+        security.SetOwner(user);
         security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
         var descriptor = GCHandle.Alloc(security.GetSecurityDescriptorBinaryForm(), GCHandleType.Pinned);
         try

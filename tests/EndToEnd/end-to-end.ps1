@@ -240,11 +240,11 @@ try {
         & $shells[$shell] | Out-Null
         $added = $LASTEXITCODE -eq 0
         $clip = (& $cli history list --full --limit 1 | Out-String | ConvertFrom-Json) | ForEach-Object { $_ } | Select-Object -First 1
-        Check "$shell leaves a whole text with label and note" ($added -and $clip.text.Replace("`r", '').TrimEnd() -ceq $agentText -and
+        Check "$shell leaves a whole text with label and note" ($added -and $clip -and $clip.text.Replace("`r", '').TrimEnd() -ceq $agentText -and
             $clip.label.EndsWith([char]0xB7 + 'sample-1') -and $clip.note.Contains([char]0x2192 + ' prod (read-only)'))
         & $cli history delete $clip.id | Out-Null
     }
-    if ($bash -and $clip) { Check 'Git Bash leaves a note that starts with a slash as it is' (!$shells.Contains('Git Bash') -or $clip.note.StartsWith('/api/orders')) }
+    if ($bash -and $clip) { Check 'Git Bash leaves a note that starts with a slash as it is' (!$shells.Contains('Git Bash') -or ([string]$clip.note).StartsWith('/api/orders')) }
     $userPath = { @([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains (Join-Path $Program 'bin') }
     Check 'New terminals find the command by its name' (& $userPath)
 

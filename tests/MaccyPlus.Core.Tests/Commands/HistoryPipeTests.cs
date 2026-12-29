@@ -81,7 +81,7 @@ public class HistoryPipeTests
         try
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            using (var raw = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
+            using (var raw = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous))
             {
                 await raw.ConnectAsync(deadline.Token);
                 var prefix = new byte[4];
