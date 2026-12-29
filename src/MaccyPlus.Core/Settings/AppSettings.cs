@@ -62,12 +62,7 @@ public sealed record AppSettings
     public string? TogglePreviewShortcut { get; init; } = "Ctrl+Space";
     [JsonPropertyName("runDefaultAction")]
     public string? RunDefaultActionShortcut { get; init; }
-    public ImmutableArray<string> TerminalApps { get; init; } = ["WindowsTerminal.exe", "OpenConsole.exe", "conhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe"];
-    public ImmutableArray<string> DisabledPlugins { get; init; } = [];
-    public ImmutableArray<string> LocalPluginFolders { get; init; } = [];
-    public ImmutableArray<string> Marketplaces { get; init; } = [];
-    public ImmutableDictionary<string, ImmutableArray<Capability>> PluginGrants { get; init; } =
-        ImmutableDictionary<string, ImmutableArray<Capability>>.Empty;
+    public ImmutableArray<string> TerminalApps { get; init; } = [.. Core.TerminalApps.Defaults];
 
     internal AppSettings Normalize() => this with
     {

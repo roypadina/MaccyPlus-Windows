@@ -21,7 +21,7 @@ public sealed class ActionEngineTests : IDisposable
     {
         registry.Add(new Condition());
         registry.Add(new Provider(input => { sent++; return send?.Invoke(input) ?? Task.FromResult<ActionOutcome>(new ActionOutcome.SideEffect()); }));
-        store = new(folder, new TestProtector(), new TestLog());
+        store = new(folder, new RuleProtector(), new RuleLog());
         store.Update(rules =>
         {
             rules.Clear();
@@ -138,7 +138,7 @@ public sealed class ActionEngineTests : IDisposable
         Assert.Single(await engine.Resolve(clip));
     }
 
-    private ActionEngine Engine() => new(store, registry, new TestShell(), notices, new TestLog(), clock,
+    private ActionEngine Engine() => new(store, registry, new TestShell(), notices, new RuleLog(), clock,
         () => Task.FromResult(current), (text, keepLocal, seq) =>
         {
             writes.Add((text, keepLocal, seq));

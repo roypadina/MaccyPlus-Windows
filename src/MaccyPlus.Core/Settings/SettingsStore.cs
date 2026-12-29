@@ -111,7 +111,6 @@ public sealed class SettingsStore
         {
             var document = JsonNode.Parse(File.ReadAllBytes(file)) as JsonObject ?? throw new JsonException();
             var settings = document.Deserialize<AppSettings>(Json) ?? throw new JsonException();
-            if (settings.PluginGrants is null) throw new JsonException();
             return (true, document, settings.Normalize());
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)

@@ -79,7 +79,7 @@ public sealed class CommandLineTests : IDisposable
     {
         using var output = new StringWriter();
         using var error = new StringWriter();
-        var code = CommandLine.Run(args, folder, new StringReader(stdin), output, error, new TestProtector(),
+        var code = CommandLine.Run(args, folder, new StringReader(stdin), output, error, new RuleProtector(),
             readSettings: () => settings, updateSettings: edit => settings = edit(settings));
         return (code, output.ToString(), error.ToString());
     }

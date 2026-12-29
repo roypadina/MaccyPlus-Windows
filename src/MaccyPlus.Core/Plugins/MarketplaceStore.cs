@@ -35,7 +35,7 @@ public sealed class MarketplaceStore
         return new(SourceKind.Marketplace, address == OfficialAddress ? "maccyplus-official" : address.AbsoluteUri);
     }
 
-    internal FileStream Lock()
+    internal FileLock Lock()
     {
         try
         {
@@ -44,7 +44,7 @@ public sealed class MarketplaceStore
             var mutex = Path.Combine(data, ".plugins.lock");
             try { PluginFiles.RequireUnlinked(mutex); }
             catch (FileNotFoundException) { }
-            return new FileStream(mutex, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            return FileLock.Take(mutex, TimeSpan.FromSeconds(5));  // the app and the command line
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -67,7 +67,7 @@ public sealed class RuleStoreTests : IDisposable
         var value = (string?)store.Rules[0].Actions[0].Params["password"];
         Assert.StartsWith("dpapi:", value);
         Assert.DoesNotContain("fake-token", File.ReadAllText(FilePath));
-        var secrets = new Secrets(new TestProtector());
+        var secrets = new Secrets(new RuleProtector());
         Assert.Equal(new SecretResolution.Known("fake-token"), secrets.Resolve(value, "https://example.test/notes/", "sam"));
         Assert.IsType<SecretResolution.Unavailable>(secrets.Resolve(value, "example.test", "sam"));
         Assert.IsType<SecretResolution.Unavailable>(secrets.Resolve(value, "example.test/notes", "lee"));
@@ -80,21 +80,21 @@ public sealed class RuleStoreTests : IDisposable
     {
         var id = Guid.NewGuid();
         const string script = "$input | Out-Null";
-        var approvals = new CommandApprovals(folder, new TestProtector());
+        var approvals = new CommandApprovals(folder, new RuleProtector());
         Assert.False(approvals.IsApproved(id, script));
         approvals.Approve(id, script);
-        var reloaded = new CommandApprovals(folder, new TestProtector());
+        var reloaded = new CommandApprovals(folder, new RuleProtector());
         Assert.True(reloaded.IsApproved(id, script));
         Assert.False(reloaded.IsApproved(Guid.NewGuid(), script));
         Assert.False(reloaded.IsApproved(id, script + " "));
     }
 
-    private RuleStore Open() => new(folder, new TestProtector(), new TestLog());
+    private RuleStore Open() => new(folder, new RuleProtector(), new RuleLog());
     private JsonArray OneRules() => JsonNode.Parse(File.ReadAllText(FilePath))!.AsArray();
     public void Dispose() => Directory.Delete(folder, recursive: true);
 }
 
-internal sealed class TestProtector : IProtector
+internal sealed class RuleProtector : IProtector
 {
     // Invented key and identity for isolated tests.
     private static readonly byte[] key = new byte[32];
@@ -117,7 +117,7 @@ internal sealed class TestProtector : IProtector
     }
 }
 
-internal sealed class TestLog : ILog
+internal sealed class RuleLog : ILog
 {
     public void Info(string message) { }
     public void Error(string message) { }

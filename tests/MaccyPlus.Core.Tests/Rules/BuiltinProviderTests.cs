@@ -10,7 +10,7 @@ public sealed class BuiltinProviderTests : IDisposable
     private readonly string folder = Directory.CreateTempSubdirectory("mpw-builtins-").FullName;
     private readonly TestShell shell = new();
     private readonly Notices notices = new();
-    private readonly Secrets secrets = new(new TestProtector());
+    private readonly Secrets secrets = new(new RuleProtector());
     private readonly FakeProbe probe = new();
 
     [Fact]
@@ -75,13 +75,13 @@ public sealed class BuiltinProviderTests : IDisposable
     public async Task PowerShellRequiresApprovalForTheExactIdAndPassesOnlyTextOnInput()
     {
         using var http = NtfyProvider.CreateHttpClient();
-        var approvals = new CommandApprovals(folder, new TestProtector());
+        var approvals = new CommandApprovals(folder, new RuleProtector());
         var registry = Register(http, approvals);
-        var store = new RuleStore(folder, new TestProtector(), new TestLog());
+        var store = new RuleStore(folder, new RuleProtector(), new RuleLog());
         const string script = "$input | Out-Null";
         var config = new ActionConfig { Provider = "builtin.runCommand", Params = new() { ["script"] = script } };
         var copy = new CurrentCopy(1, CopyState.Taken, Contents: [ClipContent.OfText("example text")]);
-        var engine = new ActionEngine(store, registry, shell, notices, new TestLog(), TimeProvider.System,
+        var engine = new ActionEngine(store, registry, shell, notices, new RuleLog(), TimeProvider.System,
             () => Task.FromResult(copy), (_, _, _) => Task.FromResult(false), clips => Encoding.UTF8.GetString(clips[0].Data()!));
         var usage = new List<string>();
         engine.Usage += usage.Add;
@@ -178,7 +178,7 @@ public sealed class BuiltinProviderTests : IDisposable
         var registry = new ProviderRegistry();
         var paths = new PathPolicy(probe, environment: _ => @"\\server\share");
         BuiltinProviders.Register(registry, shell, paths, new NtfyProvider(http, secrets, notices, paths),
-            approvals ?? new CommandApprovals(folder, new TestProtector()), () => ["example-terminal.exe"]);
+            approvals ?? new CommandApprovals(folder, new RuleProtector()), () => ["example-terminal.exe"]);
         return registry;
     }
 
