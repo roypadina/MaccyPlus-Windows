@@ -63,7 +63,7 @@ public sealed class CopyIntakeTests : IDisposable
         using var h = history;
         using var i = intake;
         var existing = history.Add([ClipContent.OfText("invented"), new(ClipFormat.Rtf, [1])], "example.exe");
-        clipboard.Value = clipboard.Value with { CanUploadToCloud = false, OwnerApp = "owner.exe", Own = OwnWrite.Picked };
+        clipboard.Value = clipboard.Value with { Sequence = 2, CanUploadToCloud = false, OwnerApp = "owner.exe", Own = OwnWrite.Picked };
         var published = new List<CurrentCopy>();
         intake.Taken += published.Add;
 
@@ -128,6 +128,7 @@ public sealed class CopyIntakeTests : IDisposable
         using var h = history;
         using var i = intake;
         Assert.True(settings.Broken);
+        clipboard.Value = clipboard.Value with { Sequence = 2 };
         var publishes = 0;
         intake.Taken += _ => publishes++;
         Assert.Equal(CopyState.Ignored, (await intake.TakeIn()).State);
@@ -148,6 +149,8 @@ public sealed class CopyIntakeTests : IDisposable
         using var i = intake;
         var taken = new TaskCompletionSource<CurrentCopy>(TaskCreationOptions.RunContinuationsAsynchronously);
         intake.Taken += copy => taken.TrySetResult(copy);
+        var states = new List<CopyState>();
+        intake.Changed += () => states.Add(intake.Current.State);
         clipboard.Value = clipboard.Value with { Sequence = 2 };
         clipboard.SignalChanged();
         Assert.Equal(2u, (await taken.Task).Sequence);
@@ -157,6 +160,69 @@ public sealed class CopyIntakeTests : IDisposable
         Assert.Equal(CopyState.Ignored, (await intake.TakeIn()).State);
         Assert.Null(intake.Current.Contents);
         Assert.Single(history.Items);
+        Assert.Equal([CopyState.Taken, CopyState.Ignored], states);
+    }
+
+    [Fact]
+    public async Task ResumingWhileMarksArePendingDoesNotAcceptThePausedSequence()
+    {
+        var (settings, history, intake) = Start();
+        using var h = history;
+        using var i = intake;
+        settings.Update(s => s with { IgnoreEvents = true });
+        clipboard.Value = clipboard.Value with { Sequence = 2 };
+        var marks = new TaskCompletionSource<ClipboardMarks?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        clipboard.PendingMarks = marks.Task;
+        var reading = intake.TakeIn();
+        settings.Update(s => s with { IgnoreEvents = false });
+        marks.SetResult(clipboard.Value);
+
+        Assert.Equal(CopyState.Ignored, (await reading).State);
+        Assert.Equal(CopyState.Ignored, (await intake.TakeIn()).State);
+        Assert.Equal(0, clipboard.Reads);
+        Assert.Empty(history.Items);
+    }
+
+    [Fact]
+    public async Task FirstShortcutTakesStartupClipboardWithoutFiringTaken()
+    {
+        var (_, history, intake) = Start();
+        using var h = history;
+        using var i = intake;
+        var automatic = new List<CurrentCopy>();
+        intake.Taken += automatic.Add;
+
+        Assert.Equal(CopyState.Taken, (await intake.TakeIn()).State);
+        Assert.Single(history.Items);
+        Assert.Empty(automatic);
+
+        clipboard.Value = clipboard.Value with { Sequence = 2 };
+        clipboard.SignalChanged();
+        Assert.Equal(2u, Assert.Single(automatic).Sequence);
+    }
+
+    [Fact]
+    public async Task ClearAllDiscardsAnInFlightReadAndConsumesItsSequence()
+    {
+        var (_, history, intake) = Start();
+        using var h = history;
+        using var i = intake;
+        var automatic = new List<CurrentCopy>();
+        intake.Taken += automatic.Add;
+        clipboard.Value = clipboard.Value with { Sequence = 2 };
+        var pending = new TaskCompletionSource<IReadOnlyList<ClipContent>?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        clipboard.PendingRead = pending.Task;
+        var reading = intake.TakeIn();
+
+        history.ClearAll();
+        pending.SetResult(clipboard.Contents);
+
+        Assert.Equal(CopyState.Nothing, (await reading).State);
+        Assert.Equal(CopyState.Nothing, (await intake.TakeIn()).State);
+        Assert.Empty(history.Items);
+        Assert.Empty(automatic);
+        clipboard.Value = clipboard.Value with { Sequence = 3 };
+        Assert.Equal(CopyState.Taken, (await intake.TakeIn()).State);
     }
 
     public void Dispose() => Directory.Delete(folder, true);
@@ -170,13 +236,14 @@ public sealed class CopyIntakeTests : IDisposable
         public int Reads { get; private set; }
         public Action? OnRead { get; set; }
         public IReadOnlyList<ClipContent> Contents { get; set; } = [ClipContent.OfText("invented")];
+        public Task<ClipboardMarks?>? PendingMarks { get; set; }
         public Task<IReadOnlyList<ClipContent>?>? PendingRead { get; set; }
         public event Action? Changed;
         public void SignalChanged() => Changed?.Invoke();
         public Task<ClipboardMarks?> Marks()
         {
             MarkReads++;
-            return Task.FromResult<ClipboardMarks?>(Value);
+            return PendingMarks ?? Task.FromResult<ClipboardMarks?>(Value);
         }
         public Task<IReadOnlyList<ClipContent>?> Read(ClipboardMarks marks, IReadOnlySet<ClipFormat> wanted)
         {
@@ -185,7 +252,8 @@ public sealed class CopyIntakeTests : IDisposable
             OnRead?.Invoke();
             return PendingRead ?? Task.FromResult<IReadOnlyList<ClipContent>?>(Contents);
         }
-        public Task<bool> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null) =>
+        public Task<uint?> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null,
+            CancellationToken stop = default) =>
             throw new NotSupportedException();
         public Task Clear() => throw new NotSupportedException();
     }

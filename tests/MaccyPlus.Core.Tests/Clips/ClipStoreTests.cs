@@ -9,7 +9,7 @@ public sealed class ClipStoreTests : IDisposable
     private readonly TestLog log = new();
 
     [Fact]
-    public void DamagedClipIsArchivedAndOrphansAreSwept()
+    public void DamagedClipAndItsPotentialPayloadSurviveSubsequentLoads()
     {
         var store = new ClipStore(folder, protector, log);
         var clip = MakeClip(3);
@@ -22,6 +22,8 @@ public sealed class ClipStoreTests : IDisposable
         Assert.Single(Directory.GetFiles(Path.Combine(folder, "damaged")));
         Assert.True(File.Exists(orphan));
         Assert.Equal(clip.Id, Assert.Single(store.Load()).Id);
+        Assert.True(File.Exists(orphan));
+        store.DeleteDamaged();
         Assert.False(File.Exists(orphan));
     }
 

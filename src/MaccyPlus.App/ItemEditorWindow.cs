@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -39,15 +40,20 @@ internal static class ItemEditorWindow
 
     private sealed class Editor : DockPanel
     {
+        private const int MaxEditableParagraphBytes = 10_000;
         private readonly AppModel model;
         private readonly Clip clip;
         private readonly Action close;
-        private readonly TextBox title, label, note;
+        private readonly TextBox title, label, note, content;
         private readonly ComboBox? key;
         private readonly PDButton done;
         private readonly TextBlock validation = PD.Text("", PDFont.Small, PDColor.RoleInk(PDRole.Fix), wrap: true);
+        private readonly TextBlock contentWarning = PD.Text("", PDFont.Small, PDColor.RoleInk(PDRole.Fix), wrap: true);
+        private readonly bool richText;
         private readonly string originalTitle, originalLabel, originalNote;
         private readonly string? originalKey;
+        private string originalContent = "";
+        private bool contentTooLarge;
 
         internal Editor(AppModel model, Clip clip, Action close, bool picture = false)
         {
@@ -83,25 +89,28 @@ internal static class ItemEditorWindow
 
             var isText = clip.Content(ClipFormat.Image) is null && clip.Content(ClipFormat.Files) is null &&
                 clip.Contents.Any(c => c.Format is ClipFormat.Text or ClipFormat.Rtf or ClipFormat.Html);
-            var content = Field("Content", isText ? "" : "This clip contains no editable text.", multiline: true);
+            richText = isText && clip.Contents.Any(c => c.Format is ClipFormat.Rtf or ClipFormat.Html);
+            content = Field("Content", isText ? "" : "This clip contains no editable text.", multiline: true);
             content.IsReadOnly = true;
             content.Height = 180;
             content.Color(Control.BackgroundProperty, PDColor.Surface);
-            Children.Add(PD.V(6, PD.Text("Content", PDFont.BodyStrong).Heading(2), content).Margin(0, 12));
+            var heading = PD.H(8, PD.Text("Content", PDFont.BodyStrong).Heading(2), contentWarning);
+            Children.Add(PD.V(6, heading, content).Margin(0, 12));
             if (isText)
             {
-                if (picture) content.Text = ClipText.PlainText(clip.Contents);
+                var contents = clip.Contents;
+                if (picture) LoadContent(EditorPreview(contents));
                 else Loaded += async (_, _) =>
                 {
-                    var contents = clip.Contents;
-                    var words = await Task.Run(() => ClipText.PlainText(contents));
-                    if (IsLoaded) content.Text = words;
+                    var preview = await Task.Run(() => EditorPreview(contents));
+                    if (IsLoaded) LoadContent(preview);
                 };
             }
 
             title.TextChanged += (_, _) => Update();
             label.TextChanged += (_, _) => Update();
             note.TextChanged += (_, _) => Update();
+            content.TextChanged += (_, _) => Update();
             if (key is not null) key.SelectionChanged += (_, _) => Update();
             PreviewKeyDown += (_, e) =>
             {
@@ -112,7 +121,34 @@ internal static class ItemEditorWindow
 
         private string? SelectedKey => (key?.SelectedItem as ComboBoxItem)?.Tag as string ?? originalKey;
 
-        internal bool Dirty => title.Text != originalTitle || label.Text != originalLabel || note.Text != originalNote || SelectedKey != originalKey;
+        private bool ContentChanged => !content.IsReadOnly && content.Text != originalContent;
+
+        internal bool Dirty => title.Text != originalTitle || label.Text != originalLabel || note.Text != originalNote ||
+            SelectedKey != originalKey || ContentChanged;
+
+        private void LoadContent((string Text, bool Truncated) preview)
+        {
+            contentTooLarge = preview.Truncated;
+            content.Text = preview.Text;
+            originalContent = content.Text;
+            content.IsReadOnly = preview.Truncated;
+            Update();
+        }
+
+        private static (string Text, bool Truncated) EditorPreview(IReadOnlyList<ClipContent> contents)
+        {
+            var preview = ClipText.Preview(contents);
+            var offset = 0;
+            var bytes = 0;
+            foreach (var rune in preview.Text.EnumerateRunes())
+            {
+                bytes = rune.Value is '\r' or '\n' or '\v' or '\f' or 0x85 or 0x2028 or 0x2029
+                    ? 0 : bytes + rune.Utf8SequenceLength;
+                if (bytes > MaxEditableParagraphBytes) return (preview.Text[..offset], true);
+                offset += rune.Utf16SequenceLength;
+            }
+            return preview;
+        }
 
         internal void FocusTitle()
         {
@@ -128,6 +164,8 @@ internal static class ItemEditorWindow
         private void Update()
         {
             validation.Text = "";
+            contentWarning.Text = contentTooLarge ? "This text is too long to edit." :
+                richText && ContentChanged ? "Editing will discard all formatting." : "";
             done.IsEnabled = Dirty;
         }
 
@@ -148,16 +186,20 @@ internal static class ItemEditorWindow
                 label.Focus();
                 return;
             }
-            if (SelectedKey != originalKey && SelectedKey != current.Pin && !model.History.SetPin(current.Id, SelectedKey))
+            var pin = SelectedKey != originalKey ? SelectedKey : current.Pin;
+            if (pin != current.Pin && pin is { Length: > 0 } && !model.History.AvailablePins.Contains(pin))
             {
                 validation.Text = "That pin key is already in use.";
                 key?.Focus();
                 return;
             }
-            if (title.Text != originalTitle) model.History.SetTitle(current.Id, title.Text);
-            if (label.Text != originalLabel || note.Text != originalNote)
-                model.History.SetLabelAndNote(current.Id, label.Text != originalLabel ? newLabel : current.Label,
-                    note.Text != originalNote ? note.Text : current.Note);
+            if (!model.History.UpdateClip(current.Id, title.Text != originalTitle ? title.Text : current.Title,
+                label.Text != originalLabel ? newLabel : current.Label, note.Text != originalNote ? note.Text : current.Note,
+                pin, ContentChanged ? content.Text : null))
+            {
+                validation.Text = "The clip could not be saved.";
+                return;
+            }
             close();
         }
 

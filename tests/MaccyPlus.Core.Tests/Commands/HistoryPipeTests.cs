@@ -118,6 +118,6 @@ public class HistoryPipeTests
         public void Pin(Clip clip, bool pinned) => clip.Pin = pinned ? "a" : null;
         public void Top(Clip clip) { clips.Remove(clip); clips.Insert(0, clip); }
         public Task Copy(Clip clip, CancellationToken stop) { Copied++; return Task.CompletedTask; }
-        public void Delete(Clip clip) => clips.Remove(clip);
+        public bool Delete(Clip clip) => clips.Remove(clip);
     }
 }

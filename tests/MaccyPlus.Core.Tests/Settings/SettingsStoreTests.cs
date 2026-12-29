@@ -73,5 +73,24 @@ public sealed class SettingsStoreTests : IDisposable
         using var reacquired = FileLock.Take(path, TimeSpan.Zero);
     }
 
+    [Fact]
+    public void AccessFailureKeepsTheLastSettingsAndStopsRecordingUntilReload()
+    {
+        var store = new SettingsStore(folder, new TestLog());
+        Assert.True(store.Update(s => s with { IgnoreEvents = true }));
+        using (new FileStream(PathTo(), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.False(store.Reload());
+            Assert.True(store.Broken);
+            Assert.True(store.Current.IgnoreEvents);
+            Assert.False(store.Repair());
+            Assert.False(File.Exists(PathTo(".invalid")));
+        }
+
+        Assert.True(store.Reload());
+        Assert.False(store.Broken);
+        Assert.True(store.Current.IgnoreEvents);
+    }
+
     public void Dispose() => Directory.Delete(folder, true);
 }

@@ -25,14 +25,15 @@ public sealed class ClipboardPortTests
                     {
                         var changed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                         port.Changed += () => changed.TrySetResult(ui.CheckAccess());
-                        Assert.True(await port.Write([ClipContent.OfText("Invented clipboard clip")], OwnWrite.Picked, keepLocal: true));
-                        var sequence = port.Sequence;
+                        var sequence = Assert.IsType<uint>(await port.Write(
+                            [ClipContent.OfText("Invented clipboard clip")], OwnWrite.Picked, keepLocal: true));
+                        Assert.Equal(sequence, port.Sequence);
                         Assert.True(port.IsOwnSequence(sequence));
                         Assert.True(await changed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
                         var marks = Assert.IsType<ClipboardMarks>(await port.Marks());
                         Assert.Equal(OwnWrite.Picked, marks.Own);
                         Assert.False(marks.CanUploadToCloud);
-                        Assert.False(await port.Write([ClipContent.OfText("This write should be refused")], OwnWrite.ActionResult,
+                        Assert.Null(await port.Write([ClipContent.OfText("This write should be refused")], OwnWrite.ActionResult,
                             keepLocal: false, onlyIf: unchecked(sequence - 1)));
                         var values = await port.Read(marks, new HashSet<ClipFormat> { ClipFormat.Text });
                         Assert.Equal("Invented clipboard clip", System.Text.Encoding.UTF8.GetString(Assert.Single(values!).Data()!));

@@ -47,10 +47,11 @@ public interface IClipboardPort
     Task<IReadOnlyList<ClipContent>?> Read(ClipboardMarks marks, IReadOnlySet<ClipFormat> wanted);
 
     /// <summary>
-    /// Puts all contents on the clipboard, with "not to the cloud" when <paramref name="keepLocal"/>. False: nothing was changed, because
-    /// another program holds the clipboard or its sequence is no longer <paramref name="onlyIf"/>.
+    /// Puts all contents on the clipboard and returns the committed sequence. Null means no contents were written.
+    /// <paramref name="onlyIf"/> guards the previous clipboard value, and <paramref name="stop"/> can cancel a pending write.
     /// </summary>
-    Task<bool> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null);
+    Task<uint?> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null,
+        CancellationToken stop = default);
 
     Task Clear();
 }

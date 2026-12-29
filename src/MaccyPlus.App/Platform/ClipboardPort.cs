@@ -103,18 +103,19 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
             return values is null ? null : ConvertValues(values);
         });
 
-    public Task<bool> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null) =>
-        OnWorker(async () =>
+    public Task<uint?> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null,
+        CancellationToken stop = default) =>
+        OnWorker<uint?>(async () =>
         {
             var blocks = new List<(uint Format, nint Handle)>();
             try
             {
-                if (contents.Count == 0 || contents.Select(content => content.Format).Distinct().Count() != contents.Count)
-                    return false;
+                if (stop.IsCancellationRequested || contents.Count == 0 || contents.Select(content => content.Format).Distinct().Count() != contents.Count)
+                    return null;
                 if (keepLocal) Add(cloud, new byte[4]);
                 foreach (var content in contents.OrderBy(content => content.Format))
                 {
-                    if (content.Length > MaxBytes || content.Data() is not { Length: <= MaxBytes } data) return false;
+                    if (content.Length > MaxBytes || content.Data() is not { Length: <= MaxBytes } data) return null;
                     switch (content.Format)
                     {
                         case ClipFormat.Text:
@@ -133,13 +134,14 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
                             Add(DropFiles, ClipboardFiles.Encode(JsonSerializer.Deserialize<string[]>(data) ?? []));
                             Add(dropEffect, new byte[] { 1, 0, 0, 0 });
                             break;
-                        default: return false;
+                        default: return null;
                     }
                 }
-                if (!await TryOpen()) return false;
+                if (stop.IsCancellationRequested || !await TryOpen()) return null;
+                uint committedSequence;
                 try
                 {
-                    if ((onlyIf is { } number && Sequence != number) || !EmptyClipboard()) return false;
+                    if (stop.IsCancellationRequested || (onlyIf is { } number && Sequence != number) || !EmptyClipboard()) return null;
                     lastWrite = null;
                     for (var i = 0; i < blocks.Count; i++)
                     {
@@ -147,22 +149,27 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
                         if (SetClipboardData(format, handle) == 0)
                         {
                             EmptyClipboard();
-                            return false;
+                            return null;
                         }
                         blocks[i] = (format, 0); // Windows owns this allocation now.
                     }
-                    lastWrite = new(Sequence, own);
+                    committedSequence = Sequence;
+                    lastWrite = new(committedSequence, own);
                 }
                 finally { CloseClipboard(); }
                 // Closing can synthesize formats. Record the final number only while our window is still the owner.
                 var closedSequence = Sequence;
-                if (GetClipboardOwner() == listener.Handle) lastWrite = new(closedSequence, own);
-                return true;
+                if (GetClipboardOwner() == listener.Handle)
+                {
+                    committedSequence = closedSequence;
+                    lastWrite = new(committedSequence, own);
+                }
+                return committedSequence;
             }
             catch (Exception e) when (e is ArgumentException or InvalidDataException or JsonException or
                 NotSupportedException or FileFormatException or ExternalException or Win32Exception)
             {
-                return false;
+                return null;
             }
             finally
             {
@@ -339,7 +346,11 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
     }
 
     private static byte[] Terminate(byte[] data) => data.Length > 0 && data[^1] == 0 ? data : [.. data, 0];
-    private static byte[] Unterminate(byte[] data) => Array.IndexOf(data, (byte)0) is var end && end >= 0 ? data[..end] : data;
+    private static byte[] Unterminate(byte[] data)
+    {
+        var end = data.AsSpan().LastIndexOfAnyExcept((byte)0) + 1;
+        return end == data.Length ? data : data[..end];
+    }
 
     private static byte[]? ReadGlobal(uint format, bool dword = false)
     {
