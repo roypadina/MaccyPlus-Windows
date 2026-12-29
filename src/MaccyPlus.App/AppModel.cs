@@ -71,8 +71,8 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         Intake.Changed += CurrentCopyChanged;
         Engine.Usage += Kit.CountAction;
         Engine.Refused += Kit.DropPending;
-        Store.WriteFailed += () => Notices.Show("The history could not be saved. New clips stay only until MaccyPlus quits.");
-        Store.DeleteFailed += () => Notices.Show("Some history data could not be deleted.");
+        Store.WriteFailed += () => OnUi(() => Notices.Show("The history could not be saved. New clips stay only until MaccyPlus quits."));
+        Store.DeleteFailed += () => OnUi(() => Notices.Show("Some history data could not be deleted."));
         services.Clipboard.Changed += ClipboardChanged;
         if (pasteWatch is not null) pasteWatch.Pasted += Pasted;
         if (!services.Preview)
@@ -114,10 +114,11 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     /// <summary>What an update has to wait for, in words the user reads.</summary>
     public string? BusyWith => running.Count > 0 ? "an action is still running" : pasting > 0 ? "a paste is still running" : SettingsWindow.BusyWith ?? ItemEditorWindow.BusyWith;
 
-    private bool RecordingPaused => Settings.Broken || Settings.Current.IgnoreEvents;
+    public bool RecordingPaused => Settings.Broken || Settings.Current.IgnoreEvents;
 
     /// <summary>The current recording status or a privacy settings problem.</summary>
     public string? NotRecording => Settings.Broken ? "MaccyPlus can't read its settings, so nothing is recorded." :
+        Settings.PausedForSession ? "Recording is paused until MaccyPlus quits because the change could not be saved." :
         Settings.Current.IgnoreEvents
             ? Settings.Current.IgnoreOnlyNextEvent ? "The next copy will not be recorded." : "MaccyPlus is turned off. New copies are not recorded."
             : Settings.IgnorePatternProblem;
@@ -135,7 +136,8 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         var ranBefore = Kit.WelcomeShown || options.UpdatedFrom is not null || options.UpdateFailed is not null;
         await Kit.Begin(options, ranBefore);
         if (IsEnding) return;
-        if (options.Action == StartAction.Open && !Kit.WelcomeShown && options.UpdateFailed is null) ShowWelcome();
+        if (options.Action == StartAction.Open && Settings.Broken) OpenPopup();
+        else if (options.Action == StartAction.Open && !Kit.WelcomeShown && options.UpdateFailed is null) ShowWelcome();
         if (options.Action == StartAction.InstallUpdate) await Kit.InstallUpdate();
     }
 
@@ -149,7 +151,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         else if (options.Action == StartAction.Open)
         {
             Kit.Guide.UserOpenedApp();
-            if (!Kit.WelcomeShown && options.UpdateFailed is null) ShowWelcome();
+            if (!Settings.Broken && !Kit.WelcomeShown && options.UpdateFailed is null) ShowWelcome();
             else OpenPopup();
         }
     }
@@ -158,10 +160,12 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     {
         ClosePopup();
         await Task.WhenAll(running).WaitAsync(stop);
+        await History.WaitForWrites().WaitAsync(stop);
     }
 
-    public void Quit()
+    public async void Quit()
     {
+        while (History.WritesPending) await History.WaitForWrites();
         EndSession();
         Application.Current.Shutdown();
     }
@@ -198,11 +202,12 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         disposed = true;
         EndSession();
         popup?.Close();
+        History.Changed -= HistoryChanged;
+        History.Dispose();
         tray?.Dispose();
         hotKeys?.Dispose();
         pasteWatch?.Dispose();
         Kit.Dispose();
-        History.Dispose();
         Rules.Dispose();
         Plugins.Dispose();
         http.Dispose();
@@ -229,8 +234,9 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         var copy = Intake.Current;
         if (copy.ClipId is not { } id || History.Find(id) is not { Title.Length: 0 } clip ||
             clip.Content(ClipFormat.Image) is not { } image) return;
-        if (await Task.Run(image.Data) is { } png && await services.ReadPicture(png) is { Length: > 0 } text && !IsEnding)
-            History.SetImageText(id, text);
+        if (await Task.Run(image.Data) is not { } png || await services.ReadPicture(png) is not { Length: > 0 } text) return;
+        while (History.WritesPending) await History.WaitForWrites();
+        if (!IsEnding) History.SetImageText(id, text);
     }
 
     private void ClipboardChanged()
@@ -474,9 +480,8 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     {
         Engine.CancelPending();
         EndStack();
-        if (all) History.ClearAll();
-        else History.Clear();
-        if (!Settings.Current.ClearSystemClipboard) return;
+        await History.ClearAsync(all);
+        if (IsEnding || !Settings.Current.ClearSystemClipboard) return;
         try { await services.Clipboard.Clear(); }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -484,8 +489,23 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         }
     }
 
-    public void SetPaused(bool paused, bool onlyNext = false) =>
-        Settings.Update(s => s with { IgnoreEvents = paused, IgnoreOnlyNextEvent = paused && onlyNext });
+    public bool SetPaused(bool paused, bool onlyNext = false)
+    {
+        if (!Settings.PausedForSession &&
+            Settings.Update(s => s with { IgnoreEvents = paused, IgnoreOnlyNextEvent = paused && onlyNext })) return true;
+        if (paused) Settings.PauseForSession();
+        Notices.Show(Settings.PausedForSession
+            ? "The change could not be saved. Recording will stay paused until MaccyPlus quits."
+            : "The recording setting could not be saved.");
+        return false;
+    }
+
+    public bool RepairSettings()
+    {
+        if (Settings.Repair()) return true;
+        Notices.Show("MaccyPlus could not repair its settings.");
+        return false;
+    }
 
     // ---- Tray ----
 
@@ -508,7 +528,8 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     [
         .. Kit.Cards.Entries(),
         new("Open History", () => OpenPopup(PopupPosition.StatusItem)),
-        Settings.Current.IgnoreEvents ? new("Turn On Recording", () => SetPaused(false)) : new("Turn Off Recording", () => SetPaused(true)),
+        Settings.PausedForSession ? null :
+            Settings.Current.IgnoreEvents ? new("Turn On Recording", () => SetPaused(false)) : new("Turn Off Recording", () => SetPaused(true)),
         null,
         Kit.UpdateEntry(),
         null,
@@ -575,7 +596,11 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         using var process = Process.GetCurrentProcess();
         var endpoint = new HistoryEndpoint(this);
         var server = new HistoryServer(HistoryPipe.Name(identity.User!.Value, process.SessionId),
-            (request, stop) => ui.InvokeAsync(() => endpoint.Handle(request, stop)).Task.Unwrap(),
+            (request, stop) => ui.InvokeAsync(async () =>
+            {
+                while (History.WritesPending) await History.WaitForWrites().WaitAsync(stop);
+                return await endpoint.Handle(request, stop);
+            }).Task.Unwrap(),
             _ => ui.InvokeAsync(Reload).Task, Log);
         _ = Task.Run(() => server.Run(quit.Token));
     }

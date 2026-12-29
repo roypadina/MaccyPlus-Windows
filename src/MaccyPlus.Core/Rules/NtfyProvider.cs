@@ -20,11 +20,16 @@ public sealed class NtfyProvider(HttpClient http, ISecrets secrets, INotices not
         UseCookies = false,
     }) { Timeout = Timeout.InfiniteTimeSpan };
 
-    public async Task<ActionOutcome> Run(PluginInput input, JsonObject parameters, CancellationToken stop = default)
+    public Task<ActionOutcome> Run(PluginInput input, JsonObject parameters, CancellationToken stop = default) =>
+        Run(input, parameters, stop, stop, send => send());
+
+    internal async Task<ActionOutcome> Run(PluginInput input, JsonObject parameters, CancellationToken stop,
+        CancellationToken preparing, Func<Func<Task<HttpResponseMessage>>, Task<HttpResponseMessage>> start)
     {
         if (input.Automatic && (input.Files.Count > 0 || input.FromNtfyClient)) return new ActionOutcome.Nothing();
         try
         {
+            preparing.ThrowIfCancellationRequested();
             string Param(string key) => RuleJson.Text(parameters, key)?.Trim() ?? "";
             var topic = Param("topic");
             if (topic.Length == 0) throw new ActionException("Enter a topic in Settings");
@@ -55,7 +60,7 @@ public sealed class NtfyProvider(HttpClient http, ISecrets secrets, INotices not
                 foreach (var path in uploads)
                 {
                     var filename = path[(path.LastIndexOf('\\') + 1)..];
-                    stop.ThrowIfCancellationRequested();
+                    preparing.ThrowIfCancellationRequested();
                     await using var data = openFile?.Invoke(path) ?? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
                         65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
                     await Send(data, filename);
@@ -84,11 +89,13 @@ public sealed class NtfyProvider(HttpClient http, ISecrets secrets, INotices not
                     Content = new ProgressContent(data, deadline),
                 };
                 request.Headers.Authorization = auth;
-                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+                using var response = await start(() => http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token));
                 if (!response.IsSuccessStatusCode)
                     throw new ActionException($"The server answered HTTP {(int)response.StatusCode}");
             }
         }
+        catch (OperationCanceledException e) when (!stop.IsCancellationRequested &&
+            (preparing.IsCancellationRequested || preparing.CanBeCanceled && e.CancellationToken == preparing)) { throw; }
         catch (Exception e)
         {
             var reason = e switch

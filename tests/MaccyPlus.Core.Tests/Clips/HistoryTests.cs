@@ -10,6 +10,57 @@ public sealed class HistoryTests : IDisposable
     private SettingsStore Settings() => new(folder, log);
 
     [Fact]
+    public async Task BulkPinUnpinAndDeleteEachPersistWithOneNotification()
+    {
+        var store = Store();
+        var settings = Settings();
+        settings.Update(s => s with { Size = 3 });
+        using var history = new History(store, settings, clock, log);
+        var clips = Enumerable.Range(0, 3).Select(i =>
+        {
+            clock.Advance();
+            return history.Add([ClipContent.OfText($"example {i}")]);
+        }).ToArray();
+        var ids = clips.Select(clip => clip.Id).ToArray();
+        var events = 0;
+        history.Changed += () => events++;
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.BeforeStep = _ =>
+        {
+            entered.TrySetResult();
+            release.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        };
+        var pinning = history.TogglePinsAsync(ids);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(pinning.IsCompleted);
+            Assert.Equal(0, events);
+            Assert.All(history.Items, item => Assert.False(item.IsPinned));
+        }
+        finally { release.TrySetResult(); }
+        await pinning;
+
+        Assert.Equal(1, events);
+        Assert.Equal(ids, history.Items.Select(clip => clip.Id));
+        Assert.All(Store().Load(), item => Assert.True(item.IsPinned));
+
+        settings.Update(s => s with { Size = 2 });
+        events = 0;
+        await history.TogglePinsAsync(ids);
+        Assert.Equal(1, events);
+        Assert.Equal(ids.Skip(1).Reverse(), history.Items.Select(clip => clip.Id));
+        Assert.All(Store().Load(), item => Assert.False(item.IsPinned));
+
+        await history.DeleteAsync(ids);
+        Assert.Equal(2, events);
+        Assert.Empty(history.Items);
+        Assert.Empty(Store().Load());
+    }
+
+    [Fact]
     public void ExistingSupersetWinsAndPreservesMacMetadata()
     {
         var store = Store();

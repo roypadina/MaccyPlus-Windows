@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using System.IO.Compression;
 using System.Security.Cryptography;
 
@@ -11,87 +12,207 @@ internal static class PngPixels
     private static readonly (int X, int Y, int Dx, int Dy)[] Adam7 =
         [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
 
-    public static string? Digest(ReadOnlySpan<byte> png)
+    internal const int MaxPixels = 100_000_000;
+    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(5);
+
+    public static (int Width, int Height)? Size(ReadOnlySpan<byte> png)
     {
         if (png.Length < 33 || !png[..8].SequenceEqual(Signature) ||
             BinaryPrimitives.ReadInt32BigEndian(png[8..]) != 13 || !png.Slice(12, 4).SequenceEqual("IHDR"u8)) return null;
         var width = BinaryPrimitives.ReadInt32BigEndian(png[16..]);
         var height = BinaryPrimitives.ReadInt32BigEndian(png[20..]);
-        var (depth, color, interlace) = ((int)png[24], png[25], png[28]);
-        var channels = color switch { 0 or 3 => 1, 2 => 3, 4 => 2, 6 => 4, _ => 0 };
-        if (width < 1 || height < 1 || (long)width * height > 20_000_000 || channels == 0 ||
-            depth is not (1 or 2 or 4 or 8 or 16) || depth < 8 && color is not (0 or 3) ||
-            depth == 16 && color == 3 || png[26] != 0 || png[27] != 0 || interlace > 1) return null;
-
-        using var compressed = new MemoryStream();
-        ReadOnlySpan<byte> palette = [], transparency = [];
-        bool ended = false;
-        for (var offset = 33; offset <= png.Length - 12;)
-        {
-            var length = BinaryPrimitives.ReadInt32BigEndian(png[offset..]);
-            if (length < 0 || length > png.Length - offset - 12) return null;
-            var type = png.Slice(offset + 4, 4);
-            var data = png.Slice(offset + 8, length);
-            if (type.SequenceEqual("IDAT"u8)) compressed.Write(data);
-            else if (type.SequenceEqual("PLTE"u8)) palette = data;
-            else if (type.SequenceEqual("tRNS"u8)) transparency = data;
-            else if (type.SequenceEqual("IEND"u8)) { ended = true; break; }
-            offset += length + 12;
-        }
-        if (!ended || compressed.Length == 0 || color == 3 && (palette.Length == 0 || palette.Length % 3 != 0)) return null;
-        compressed.Position = 0;
-
-        try
-        {
-            using var decoder = new ZLibStream(compressed, CompressionMode.Decompress);
-            var raster = new byte[8 + width * height * 8];
-            BinaryPrimitives.WriteInt32BigEndian(raster, width);
-            BinaryPrimitives.WriteInt32BigEndian(raster.AsSpan(4), height);
-            foreach (var pass in interlace == 0 ? [(0, 0, 1, 1)] : Adam7)
-                DecodePass(decoder, raster, width, height, pass, channels, depth, color, palette, transparency);
-            if (decoder.ReadByte() != -1) return null;
-            return Convert.ToHexString(SHA256.HashData(raster));
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException) { return null; }
+        return width > 0 && height > 0 && (long)width * height <= MaxPixels ? (width, height) : null;
     }
 
-    private static void DecodePass(Stream decoder, byte[] raster, int width, int height, (int X, int Y, int Dx, int Dy) pass,
-        int channels, int depth, int color, ReadOnlySpan<byte> palette, ReadOnlySpan<byte> transparency)
+    public static string? Digest(byte[] png, CancellationToken stop)
     {
-        if (pass.X >= width || pass.Y >= height) return;
-        var columns = (width - pass.X + pass.Dx - 1) / pass.Dx;
-        var length = (columns * channels * depth + 7) / 8;
-        var bytesPerPixel = (channels * depth + 7) / 8;
-        var previous = new byte[length];
-        var row = new byte[length];
-        for (var y = pass.Y; y < height; y += pass.Dy)
+        if (Size(png) is not { } size) return null;
+        var (width, height) = size;
+        var started = Stopwatch.GetTimestamp();
+        var (depth, color, interlace) = ((int)png[24], png[25], png[28]);
+        var channels = color switch { 0 or 3 => 1, 2 => 3, 4 => 2, 6 => 4, _ => 0 };
+        if (channels == 0 || depth is not (1 or 2 or 4 or 8 or 16) || depth < 8 && color is not (0 or 3) ||
+            depth == 16 && color == 3 || png[26] != 0 || png[27] != 0 || interlace > 1) return null;
+
+        var paletteOffset = 0;
+        var paletteLength = 0;
+        var transparencyOffset = 0;
+        var transparencyLength = 0;
+        var firstIdat = -1;
+        var ended = false;
+        try
+        {
+            for (var offset = 33; offset <= png.Length - 12;)
+            {
+                CheckTime();
+                var length = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(offset));
+                if (length < 0 || length > png.Length - offset - 12) return null;
+                var type = png.AsSpan(offset + 4, 4);
+                if (type.SequenceEqual("IDAT"u8) && firstIdat < 0) firstIdat = offset;
+                else if (type.SequenceEqual("PLTE"u8)) (paletteOffset, paletteLength) = (offset + 8, length);
+                else if (type.SequenceEqual("tRNS"u8)) (transparencyOffset, transparencyLength) = (offset + 8, length);
+                else if (type.SequenceEqual("IEND"u8)) { ended = length == 0; break; }
+                offset += length + 12;
+            }
+            if (!ended || firstIdat < 0 || color == 3 && (paletteLength == 0 || paletteLength % 3 != 0)) return null;
+
+            using var compressed = new ImageData(png, firstIdat, CheckTime);
+            using var decoder = new ZLibStream(compressed, CompressionMode.Decompress);
+            // Hash the seven disjoint Adam7 pixel sets in both encodings. Their ordering
+            // is identical even when the decoder receives the scanlines in a different order.
+            var hashes = Adam7.Select(_ => IncrementalHash.CreateHash(HashAlgorithmName.SHA256)).ToArray();
+            try
+            {
+                var output = new byte[32 * 1024];
+                if (interlace == 0)
+                {
+                    DecodeRows(decoder, width, height, channels, depth, (row, columns, y) =>
+                    {
+                        for (var pass = 0; pass < Adam7.Length; pass++)
+                        {
+                            var (x, start, dx, dy) = Adam7[pass];
+                            if (y >= start && (y - start) % dy == 0)
+                                HashRow(hashes[pass], row, x, dx, columns);
+                        }
+                    }, CheckTime);
+                }
+                else
+                {
+                    for (var pass = 0; pass < Adam7.Length; pass++)
+                    {
+                        var (x, y, dx, dy) = Adam7[pass];
+                        if (x >= width || y >= height) continue;
+                        var columns = (width - x + dx - 1) / dx;
+                        var rows = (height - y + dy - 1) / dy;
+                        var hash = hashes[pass];
+                        DecodeRows(decoder, columns, rows, channels, depth,
+                            (row, count, _) => HashRow(hash, row, 0, 1, count), CheckTime);
+                    }
+                }
+                if (decoder.ReadByte() != -1) return null;
+                using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                foreach (var hash in hashes) digest.AppendData(hash.GetHashAndReset());
+                return Convert.ToHexString(digest.GetHashAndReset());
+
+                void HashRow(IncrementalHash hash, ReadOnlySpan<byte> row, int x, int dx, int columns)
+                {
+                    var palette = png.AsSpan(paletteOffset, paletteLength);
+                    var transparency = png.AsSpan(transparencyOffset, transparencyLength);
+                    var used = 0;
+                    for (; x < columns; x += dx)
+                    {
+                        var pixel = output.AsSpan(used, 8);
+                        WritePixel(row, x * channels, pixel, depth, color, palette, transparency);
+                        used += 8;
+                        if (used != output.Length) continue;
+                        CheckTime();
+                        hash.AppendData(output);
+                        used = 0;
+                    }
+                    if (used != 0) hash.AppendData(output.AsSpan(0, used));
+                }
+            }
+            finally
+            {
+                foreach (var hash in hashes) hash.Dispose();
+            }
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or TimeoutException) { return null; }
+
+        void CheckTime()
+        {
+            stop.ThrowIfCancellationRequested();
+            if (Stopwatch.GetElapsedTime(started) >= Budget) throw new TimeoutException();
+        }
+    }
+
+    private delegate void ScanlineChunk(ReadOnlySpan<byte> bytes, int pixels, int y);
+
+    private static void DecodeRows(Stream decoder, int width, int height, int channels, int depth, ScanlineChunk inspect, Action checkTime)
+    {
+        // A chunk ends on a sample-byte boundary and on a multiple of every Adam7 step.
+        const int chunkPixels = 4096;
+        var bits = channels * depth;
+        var length = (int)(((long)width * bits + 7) / 8);
+        var bytesPerPixel = (bits + 7) / 8;
+        var above = height == 1 ? [] : new byte[length];
+        var buffer = new byte[Math.Min(length, chunkPixels * bits / 8)];
+        Span<byte> left = stackalloc byte[8];
+        Span<byte> upperLeft = stackalloc byte[8];
+        for (var y = 0; y < height; y++)
         {
             var filter = decoder.ReadByte();
             if (filter is < 0 or > 4) throw new InvalidDataException();
-            decoder.ReadExactly(row);
-            Unfilter(row, previous, filter, bytesPerPixel);
-            for (var x = 0; x < columns; x++)
+            left.Clear();
+            upperLeft.Clear();
+            var slot = 0;
+            var offset = 0;
+            for (var x = 0; x < width; x += chunkPixels)
             {
-                var pixel = raster.AsSpan(8 + (y * width + pass.X + x * pass.Dx) * 8, 8);
-                WritePixel(row, x * channels, pixel, depth, color, palette, transparency);
+                checkTime();
+                var pixels = Math.Min(chunkPixels, width - x);
+                var row = buffer.AsSpan(0, (pixels * bits + 7) / 8);
+                var previous = above.Length == 0 ? Span<byte>.Empty : above.AsSpan(offset, row.Length);
+                decoder.ReadExactly(row);
+                if (filter == 0)
+                {
+                    if (!previous.IsEmpty) row.CopyTo(previous);
+                }
+                else
+                {
+                    for (var i = 0; i < row.Length; i++)
+                    {
+                        var top = previous.IsEmpty ? 0 : previous[i];
+                        var estimate = filter switch
+                        {
+                            1 => left[slot], 2 => top, 3 => (left[slot] + top) / 2,
+                            _ => Paeth(left[slot], top, upperLeft[slot]),
+                        };
+                        var value = (byte)(row[i] + estimate);
+                        row[i] = left[slot] = value;
+                        upperLeft[slot] = (byte)top;
+                        if (!previous.IsEmpty) previous[i] = value;
+                        slot++;
+                        if (slot == bytesPerPixel) slot = 0;
+                    }
+                }
+                inspect(row, pixels, y);
+                offset += row.Length;
             }
-            (previous, row) = (row, previous);
         }
     }
 
-    private static void Unfilter(byte[] row, byte[] above, int filter, int step)
+    // Expose the consecutive IDAT payloads to the inflater without copying the compressed picture.
+    private sealed class ImageData(byte[] png, int first, Action checkTime) : Stream
     {
-        if (filter == 0) return;
-        for (var i = 0; i < row.Length; i++)
+        private int next = first;
+        private int position, remaining;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
         {
-            var left = i < step ? 0 : row[i - step];
-            var upperLeft = i < step ? 0 : above[i - step];
-            var estimate = filter switch
+            while (remaining == 0)
             {
-                1 => left, 2 => above[i], 3 => (left + above[i]) / 2,
-                _ => Paeth(left, above[i], upperLeft),
-            };
-            row[i] = (byte)(row[i] + estimate);
+                checkTime();
+                if (next > png.Length - 12 || !png.AsSpan(next + 4, 4).SequenceEqual("IDAT"u8)) return 0;
+                remaining = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(next));
+                position = next + 8;
+                next += remaining + 12;
+            }
+            var count = Math.Min(remaining, buffer.Length);
+            png.AsSpan(position, count).CopyTo(buffer);
+            position += count;
+            remaining -= count;
+            return count;
         }
     }
 
@@ -141,7 +262,7 @@ internal static class PngPixels
                 alpha = Sample(row, first + 1, depth);
                 break;
         }
-        if (alpha == 0) return;
+        if (alpha == 0) { output.Clear(); return; }
         BinaryPrimitives.WriteUInt16BigEndian(output, (ushort)(r * (65535 / max)));
         BinaryPrimitives.WriteUInt16BigEndian(output[2..], (ushort)(g * (65535 / max)));
         BinaryPrimitives.WriteUInt16BigEndian(output[4..], (ushort)(b * (65535 / max)));

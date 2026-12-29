@@ -280,15 +280,36 @@ internal sealed partial class PopupView
             await model.Clear(all);
             return;
         }
-        if (confirmation is not null || Child is not Grid surface) return;
         var suppress = new CheckBox { Content = "Do not ask again", Margin = new Thickness(0, 5, 0, 8) };
-        var title = all ? "Clear all history?" : "Clear unpinned clips?";
-        var yes = new PDButton("Clear", Confirm, "Clear clipboard history", PDButtonKind.Danger);
-        var no = new PDButton("Cancel", CancelClear, "Keep clipboard history");
+        AskConfirmation(all ? "Clear all history?" : "Clear unpinned clips?", "You can’t undo this action.",
+            "Clear", PDButtonKind.Danger, async () =>
+            {
+                if (suppress.IsChecked == true) model.Settings.Update(settings => settings with { SuppressClearAlert = true });
+                await model.Clear(all);
+            }, suppress);
+    }
+
+    private void AskRepairSettings() =>
+        AskConfirmation("Repair Settings?",
+            "MaccyPlus will keep the damaged settings files and restore the defaults. Review your ignore rules before resuming recording.",
+            "Repair Settings", PDButtonKind.Filled, () =>
+            {
+                model.RepairSettings();
+                return Task.CompletedTask;
+            });
+
+    private void AskConfirmation(string title, string message, string label, PDButtonKind kind, Func<Task> action, UIElement? option = null)
+    {
+        if (confirmation is not null || Child is not Grid surface) return;
+        var yes = new PDButton(label, Confirm, label, kind);
+        var no = new PDButton("Cancel", CancelClear, "Cancel");
         var buttons = PD.H(8, no, yes);
         buttons.HorizontalAlignment = HorizontalAlignment.Right;
-        var box = PD.Box(PD.V(8, PD.Text(title, PDFont.Headline, wrap: true).Heading(2),
-            PD.Text("You can’t undo this action.", PDFont.Body, wrap: true), suppress, buttons),
+        var words = PD.V(8, PD.Text(title, PDFont.Headline, wrap: true).Heading(2),
+            PD.Text(message, PDFont.Body, wrap: true));
+        if (option is not null) words.Children.Add(option);
+        words.Children.Add(buttons);
+        var box = PD.Box(words,
             PDColor.Window, PDRadius.Group, 16, 14, PDColor.Stroke);
         box.MaxWidth = 330;
         box.Margin = new Thickness(12);
@@ -300,12 +321,7 @@ internal sealed partial class PopupView
             Children = { box },
         }.Named(title);
         KeyboardNavigation.SetTabNavigation(confirmation, KeyboardNavigationMode.Cycle);
-        confirm = async () =>
-        {
-            if (suppress.IsChecked == true) model.Settings.Update(settings => settings with { SuppressClearAlert = true });
-            CancelClear();
-            await model.Clear(all);
-        };
+        confirm = action;
         surface.Children.Add(confirmation);
         AutomationProperties.SetLiveSetting(confirmation, AutomationLiveSetting.Assertive);
         no.Focus();
@@ -324,6 +340,8 @@ internal sealed partial class PopupView
 
     private async void Confirm()
     {
-        if (confirm is { } action) await action();
+        if (confirm is not { } action) return;
+        CancelClear();
+        await action();
     }
 }

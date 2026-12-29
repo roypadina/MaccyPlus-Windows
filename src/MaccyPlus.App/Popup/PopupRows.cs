@@ -287,13 +287,14 @@ internal sealed partial class PopupView
         e.Handled = true;
     }
 
-    private void DropPin(object sender, DragEventArgs e)
+    private async void DropPin(object sender, DragEventArgs e)
     {
         if (e.Data.GetData(PinDrag) is not string value || !Guid.TryParse(value, out var id) ||
             Hit(e.OriginalSource)?.Entry?.Clip is not { IsPinned: true } target) return;
+        e.Handled = true;
+        while (model.History.WritesPending) await model.History.WaitForWrites();
         var pins = model.History.Items.Where(clip => clip.IsPinned).ToList();
         if (model.History.MovePin(id, pins.IndexOf(target))) Select(id);
-        e.Handled = true;
     }
 
     private async void ShowMenu(FrameworkElement target, Entry row)
@@ -311,8 +312,8 @@ internal sealed partial class PopupView
             if (entries.Count > 0) entries.Add(null);
             entries.AddRange([
                 new("Edit Clip…", () => model.EditItem(item), KeyText("Ctrl+Shift+E"), PDGlyph.Edit),
-                new(item.IsPinned ? "Unpin" : "Pin", () => model.History.TogglePin(item.Id), KeyText(Settings.PinShortcut), Pin),
-                new("Delete", () => model.History.Delete(item.Id), KeyText(Settings.DeleteShortcut), PDGlyph.Delete),
+                new(item.IsPinned ? "Unpin" : "Pin", async () => await model.History.TogglePinsAsync([item.Id]), KeyText(Settings.PinShortcut), Pin),
+                new("Delete", async () => await DeleteClips([item.Id]), KeyText(Settings.DeleteShortcut), PDGlyph.Delete),
             ]);
         }
         else entries.AddRange([new("Show Paste Stack", TogglePreview), new("End Paste Stack", model.EndStack)]);

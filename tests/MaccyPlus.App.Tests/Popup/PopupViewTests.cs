@@ -18,6 +18,31 @@ namespace MaccyPlus.App.Tests;
 public sealed class PopupViewTests
 {
     [Fact]
+    public void TheDamagedSettingsBannerAsksBeforeRepairing()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            var model = sample.Model;
+            var file = Path.Combine(model.DataFolder, "settings.json");
+            File.WriteAllText(file, "{sample damage");
+            Assert.False(model.Settings.Reload());
+            var view = new PopupView(model, picture: true);
+            view.Begin(false, ItemModifiers.None);
+            using var rendered = new HiddenView(view, 550, 350);
+
+            Ui.Click(view, "Repair Settings");
+            Assert.True(model.Settings.Broken);
+            var question = Ui.Find<Grid>(view, "Repair Settings?");
+            Ui.Click(question, "Repair Settings");
+            Assert.False(model.Settings.Broken);
+            Assert.True(model.Settings.Current.IgnoreEvents);
+            Assert.Equal("{sample damage", File.ReadAllText(file + ".invalid"));
+            view.End();
+        });
+    }
+
+    [Fact]
     public void RealizesOnlyVisibleRowsAndNamesSearchResultsForAccessibility()
     {
         Ui.Run(() =>

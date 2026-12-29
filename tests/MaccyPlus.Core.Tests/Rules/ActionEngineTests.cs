@@ -35,6 +35,33 @@ public sealed class ActionEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task ClearingPreventsADefaultShortcutFromStartingAfterItsConditionReturns()
+    {
+        var engine = Engine();
+        var condition = new PendingCondition();
+        registry.Add(condition);
+        store.Update(rules => rules[0] = rules[0] with { Conditions = [new() { Provider = "test.pending" }] });
+        current = Copy(1, "sample");
+        var run = engine.RunDefaultForCurrent();
+        await condition.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        engine.CancelPending();
+        condition.Result.SetResult(true);
+        await run;
+        Assert.Equal(0, sent);
+        Assert.Empty(notices.Messages);
+    }
+
+    [Fact]
+    public async Task AManuallySentLargeImageIsComparedByPixels()
+    {
+        var engine = Engine();
+        await engine.Run(store.Rules[0].Actions[0], Image(1, CompressionLevel.Fastest, width: 5000, height: 4001));
+        await engine.NewCopy(Image(2, CompressionLevel.SmallestSize, width: 5000, height: 4001));
+        Assert.Equal(1, sent);
+    }
+
+    [Fact]
     public async Task OwnWritesNtfyOwnerAndEquivalentLineEndingsAreSkipped()
     {
         var engine = Engine();
@@ -63,7 +90,57 @@ public sealed class ActionEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task AnImageThatCannotBeComparedToARecentNtfyImageIsAnEcho()
+    public async Task ImageFallbackAppliesOnlyToEqualDimensions()
+    {
+        var engine = Engine();
+        var unreadable = Image(1, CompressionLevel.Fastest, width: 3, invalid: true);
+        await engine.Run(store.Rules[0].Actions[0], unreadable);
+        await engine.NewCopy(Image(2, CompressionLevel.SmallestSize, width: 3));
+        await engine.NewCopy(Image(3, CompressionLevel.SmallestSize, width: 4));
+        Assert.Equal(2, sent);
+    }
+
+    [Fact]
+    public async Task InterlacedAndSequentialScanlinesHaveTheSameIdentity()
+    {
+        var engine = Engine();
+        static byte Pixel(int x, int y) => (byte)((x * 7 + y * 13) % 256);
+        await engine.Run(store.Rules[0].Actions[0], Image(1, CompressionLevel.Fastest, 4103, 19, pixel: Pixel));
+        await engine.NewCopy(Image(2, CompressionLevel.SmallestSize, 4103, 19, interlaced: true, pixel: Pixel));
+        Assert.Equal(1, sent);
+        await engine.NewCopy(Image(3, CompressionLevel.SmallestSize, 4103, 19, pixel: (x, y) => (byte)(Pixel(x, y) ^ 1)));
+        Assert.Equal(2, sent);
+    }
+
+    [Fact]
+    public async Task ClearingLetsAnActiveRequestFinishWithoutStartingTheNextFile()
+    {
+        using var handler = new WaitingSend();
+        using var http = new HttpClient(handler);
+        var ntfyRegistry = new ProviderRegistry();
+        ntfyRegistry.Add(new NtfyProvider(http, new Secrets(new RuleProtector()), notices, new(new FileProbe()),
+            openFile: _ => new MemoryStream("sample"u8.ToArray())));
+        var engine = new ActionEngine(store, ntfyRegistry, new TestShell(), notices, new RuleLog(), clock,
+            () => Task.FromResult(current), (_, _, _, _) => Task.FromResult(false), _ => "");
+        var config = new ActionConfig
+        {
+            Provider = "builtin.ntfy",
+            Params = new() { ["server"] = "https://example.test", ["topic"] = "sample" },
+        };
+        var run = engine.Run(config, new CurrentCopy(1, CopyState.Taken,
+            Contents: [ClipContent.OfFiles([@"C:\Samples\first.txt", @"C:\Samples\second.txt"])]));
+        await handler.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        engine.CancelPending();
+        Assert.False(handler.RequestToken.IsCancellationRequested);
+        handler.Complete.SetResult();
+        await run;
+        Assert.Equal(1, handler.Requests);
+        Assert.Empty(notices.Messages);
+    }
+
+    [Fact]
+    public async Task AnUnrelatedSmallImageIsSentAfterReceivingALargeImage()
     {
         var engine = Engine();
         var received = Image(1, CompressionLevel.Fastest, width: 5000, height: 4001) with { OwnerApp = "NtfyBar.exe" };
@@ -72,10 +149,10 @@ public sealed class ActionEngineTests : IDisposable
         await engine.NewCopy(received);
         await engine.NewCopy(Image(2, CompressionLevel.SmallestSize));
         await engine.NewCopy(reencoded);
-        Assert.Equal(0, sent);
+        Assert.Equal(1, sent);
         clock.Now += TimeSpan.FromMinutes(10);
         await engine.NewCopy(reencoded with { Sequence = 4 });
-        Assert.Equal(1, sent);
+        Assert.Equal(2, sent);
     }
 
     [Fact]
@@ -230,18 +307,36 @@ public sealed class ActionEngineTests : IDisposable
 
     private static CurrentCopy Copy(uint sequence, string text) => new(sequence, CopyState.Taken, Contents: [ClipContent.OfText(text)]);
 
-    private static CurrentCopy Image(uint sequence, CompressionLevel compression, int width = 1, int height = 1)
+    private static CurrentCopy Image(uint sequence, CompressionLevel compression, int width = 1, int height = 1,
+        bool invalid = false, bool interlaced = false, Func<int, int, byte>? pixel = null)
     {
         using var png = new MemoryStream();
         png.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
         byte[] header = [0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0];
         BinaryPrimitives.WriteInt32BigEndian(header, width);
         BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
+        if (interlaced) header[12] = 1;
         Chunk("IHDR", header);
         using var bytes = new MemoryStream();
         var row = new byte[width + 1];
+        if (invalid) row[0] = 5;
+        (int X, int Y, int Dx, int Dy)[] passes = interlaced
+            ? [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+            : [(0, 0, 1, 1)];
         using (var zlib = new ZLibStream(bytes, compression, leaveOpen: true))
-            for (var y = 0; y < height; y++) zlib.Write(row);
+        {
+            foreach (var (startX, startY, dx, dy) in passes)
+            {
+                var count = (width - startX + dx - 1) / dx;
+                if (count <= 0) continue;
+                for (var y = startY; y < height; y += dy)
+                {
+                    if (pixel is not null)
+                        for (var x = 0; x < count; x++) row[x + 1] = pixel(startX + x * dx, y);
+                    zlib.Write(row.AsSpan(0, count + 1));
+                }
+            }
+        }
         Chunk("IDAT", bytes.ToArray());
         Chunk("IEND", []);
         return new(sequence, CopyState.Taken, Contents: [new ClipContent(ClipFormat.Image, png.ToArray())]);
@@ -278,6 +373,30 @@ public sealed class ActionEngineTests : IDisposable
     {
         public ProviderDescriptor Descriptor { get; } = NtfyProvider.Info;
         public Task<ActionOutcome> Run(PluginInput input, JsonObject parameters, CancellationToken stop = default) => send(input);
+    }
+
+    private sealed class FileProbe : IPathProbe
+    {
+        public bool IsFixedDrive(string root) => root == @"C:\";
+        public FileAttributes? Attributes(string path) =>
+            path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase) ? FileAttributes.Normal : FileAttributes.Directory;
+    }
+
+    private sealed class WaitingSend : HttpMessageHandler
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Complete { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public CancellationToken RequestToken { get; private set; }
+        public int Requests { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests++;
+            RequestToken = cancellationToken;
+            Started.TrySetResult();
+            await Complete.Task.WaitAsync(cancellationToken);
+            return new(System.Net.HttpStatusCode.OK);
+        }
     }
 
     private sealed class Clock : TimeProvider

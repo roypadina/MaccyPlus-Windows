@@ -25,16 +25,13 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
     {
         get
         {
-            lock (gate)
+            try
             {
-                try
-                {
-                    return new DirectoryInfo(folder).EnumerateFiles()
-                        .Where(file => file.Extension is ".clip" or ".data")
-                        .Sum(file => file.Length);
-                }
-                catch (Exception ex) when (IsStorageError(ex)) { return 0; }
+                return new DirectoryInfo(folder).EnumerateFiles()
+                    .Where(file => file.Extension is ".clip" or ".data")
+                    .Sum(file => file.Length);
             }
+            catch (Exception ex) when (IsStorageError(ex)) { return 0; }
         }
     }
 
@@ -108,6 +105,8 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
 
     public bool Save(Clip clip) => Write(() => SaveClip(clip, metadataOnly: false));
     public bool SaveMetadata(Clip clip) => Write(() => SaveClip(clip, metadataOnly: true));
+    internal bool SavePin(Clip clip, string? pin, int order) =>
+        Write(() => SaveClip(clip, metadataOnly: true, (pin, order)));
 
     internal bool IsSaved(Guid id)
     {
@@ -232,7 +231,7 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
         }
     }
 
-    private void SaveClip(Clip clip, bool metadataOnly)
+    private void SaveClip(Clip clip, bool metadataOnly, (string? Pin, int Order)? pin = null)
     {
         Directory.CreateDirectory(folder);
         stored.TryGetValue(clip.Id, out var previous);
@@ -263,6 +262,7 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
         }
         var path = previous?.Path ?? Path.Combine(folder, $"{clip.Id:N}.clip");
         var record = StoredClip.From(clip, contents.ToArray(), path);
+        if (pin is { } change) record = record with { Pin = change.Pin, PinOrder = change.Order };
         BeforeStep?.Invoke("clip");
         AtomicFile.Write(path, protector.Protect(JsonSerializer.SerializeToUtf8Bytes(record)));
         stored[clip.Id] = record;

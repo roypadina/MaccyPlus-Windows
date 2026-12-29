@@ -48,7 +48,7 @@ internal sealed partial class PopupView : Border
     private bool highContrast = PDLook.HighContrast;
     private Guid? previewFor;
     private string? recordingBanner;
-    private bool settingsBroken;
+    private bool settingsBroken, deleting;
     private ContextMenu? menu;
 
     internal event Action? LayoutChanged;
@@ -236,7 +236,8 @@ internal sealed partial class PopupView : Border
         {
             list.ItemsSource = rows;
             state.SetRows([.. rows.Select(r => r.Id), .. (Settings.ShowFooter ? footerIds : [])],
-                first?.Id ?? rows.FirstOrDefault()?.Id, reset, selectFirst: false);
+                first?.Id ?? rows.FirstOrDefault()?.Id, reset, selectFirst: false,
+                deletionCandidate: deleting ? id => rows.Any(row => row.Id == id && row.Clip is not null) : null);
         }
         finally { settingSelection = false; }
 
@@ -246,7 +247,7 @@ internal sealed partial class PopupView : Border
         UpdateBanner();
         if (footer.Content is null) BuildFooter();
         footer.Visibility = Settings.ShowFooter ? Visibility.Visible : Visibility.Collapsed;
-        PaintSelection(scroll: reset || first?.Id == state.Lead, refreshPreview: true);
+        PaintSelection(scroll: reset || deleting || first?.Id == state.Lead, refreshPreview: true);
         LayoutChanged?.Invoke();
     }
 
@@ -274,11 +275,9 @@ internal sealed partial class PopupView : Border
         settingsBroken = model.Settings.Broken;
         banner.Content = recordingBanner is null ? null : new PDBanner(recordingBanner,
             role: settingsBroken ? PDRole.Fix : PDRole.Waiting,
-            action: new PDButton(settingsBroken ? "Settings…" : "Resume", () =>
-            {
-                if (settingsBroken) model.ShowSettings();
-                else model.SetPaused(false);
-            }, settingsBroken ? "Open settings" : "Turn on recording", small: true)).Margin(0, 2, 0, 2);
+            action: settingsBroken ? new PDButton("Repair Settings", AskRepairSettings, "Repair Settings", small: true) :
+                model.Settings.PausedForSession ? null :
+                new PDButton("Resume", () => model.SetPaused(false), "Turn on recording", small: true)).Margin(0, 2, 0, 2);
     }
 
     private void ThemeChanged()
@@ -499,17 +498,27 @@ internal sealed partial class PopupView : Border
         await pick;
     }
 
-    private void TogglePins()
+    private async void TogglePins()
     {
+        await model.History.WaitForWrites();
+        if (!active) return;
         var clips = SelectedClips();
         if (clips.Length == 0 || clips.Any(c => c.IsPinned != clips[0].IsPinned)) return;
-        foreach (var clip in clips) model.History.TogglePin(clip.Id);
+        await model.History.TogglePinsAsync(clips.Select(c => c.Id));
     }
 
-    private void DeleteSelection()
+    private async void DeleteSelection()
     {
         if (Lead?.Stack is not null) model.EndStack();
-        else model.History.Delete(SelectedClips().Select(c => c.Id));
+        else await DeleteClips(SelectedClips().Select(c => c.Id));
+    }
+
+    private async Task DeleteClips(IEnumerable<Guid> ids)
+    {
+        if (deleting) return;
+        deleting = true;
+        try { await model.History.DeleteAsync(ids); }
+        finally { deleting = false; }
     }
 
     private void StartAutoPreview()
