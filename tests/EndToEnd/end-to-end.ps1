@@ -22,6 +22,7 @@ Add-Type -Namespace EndToEnd -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint process);
 '@
 
+$Program = (Get-Item -LiteralPath $Program).FullName
 $app = Join-Path $Program 'MaccyPlus.exe'
 $cli = Join-Path $Program 'bin\maccyplus.exe'
 $data = Join-Path $env:LOCALAPPDATA 'MaccyPlus'
@@ -65,8 +66,16 @@ function Get-Request {
     $null = Wait-For { $got.Count -ge 1 }
     if ($got.TryDequeue([ref]$request)) { $request }
 }
-function Test-Message($Request, [string]$Text) {
-    $null -ne $Request -and $Request.Method -ceq 'POST' -and $Request.Path -ceq '/sample-inbox' -and $Request.Text -ceq $Text
+function Test-Message($Request, [string]$Text, [string]$Topic = 'sample-inbox') {
+    $null -ne $Request -and $Request.Method -ceq 'POST' -and $Request.Path -ceq "/$Topic" -and $Request.Text -ceq $Text
+}
+# No MaccyPlus ran before this check, so each one with this path is the check's own.
+function Get-Own { @(Get-Process MaccyPlus -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app }) }
+function Stop-Own([string]$What) {
+    & $app --quit | Out-Null
+    $ended = Wait-For { !(Get-Own) } 15
+    Check $What $ended
+    if (!$ended) { Get-Own | Stop-Process -Force; if (!(Wait-For { !(Get-Own) } 10)) { throw 'MaccyPlus could not be ended. Its data was left in place.' } }
 }
 function Save-Shot([string]$Name) {
     if (!$Shots) { return }
@@ -223,14 +232,14 @@ try {
     [IO.File]::WriteAllText($ruleFile, @"
 { "name": "Send samples at once",
   "conditions": [{ "id": "B2B5F0A4-7E0B-4F39-9B7C-3E0C1B0C5D11", "provider": "builtin.regex", "params": { "pattern": "^Auto " } }],
-  "actions": [{ "provider": "builtin.ntfy", "params": { "server": "http://localhost:$port", "topic": "sample-inbox" } }],
+  "actions": [{ "provider": "builtin.ntfy", "params": { "server": "http://localhost:$port", "topic": "sample-auto" } }],
   "autoRunDefault": true }
 "@)
     & $cli rules add --file $ruleFile | Out-Null
     Check 'A rule that runs by itself is added' ($LASTEXITCODE -eq 0)
     Wait-Quiet 1
     Set-Copy (New-TextCopy 'Auto sample')
-    Check 'It sends a new copy by itself' (Test-Message (Get-Request) 'Auto sample')
+    Check 'It sends a new copy by itself' (Test-Message (Get-Request) 'Auto sample' 'sample-auto')
     $private = New-TextCopy 'Auto password'
     $private.SetData('ExcludeClipboardContentFromMonitorProcessing', $false, [IO.MemoryStream]::new([byte[]](1, 0, 0, 0)))
     Set-Copy $private
@@ -240,20 +249,21 @@ try {
     Wait-Quiet 3
     Check 'Private copies and the app''s own writes are not sent' ($got.Count -eq 0)
 
-    $running = Get-Process MaccyPlus -ErrorAction SilentlyContinue
-    & $app --quit | Out-Null
-    Check 'The app quits when asked' (Wait-For { !($running | Where-Object { !$_.HasExited }) } 15)
+    Stop-Own 'The app quits when asked'
     Set-Copy (New-TextCopy 'Auto while it was closed')
     Start-Process -FilePath $app -ArgumentList '--background'
     Check 'It starts again' (Wait-For { Test-Answers } 30)
     Check 'The history is there after a restart' ((Read-Texts) -ccontains 'Newer sample')
     Wait-Quiet 3
     Check 'A copy from before the start is not sent' ($got.Count -eq 0)
+    Send-Keys $ctrl, $alt, $shift, $f9
+    Check 'The shortcut sends it when asked' (Test-Message (Get-Request) 'Auto while it was closed')
+    Wait-Quiet 3
+    Check 'It still does not go out by itself' ($got.Count -eq 0)
 } finally {
     try {
         if ($form) { $form.Dispose() }
-        & $app --quit | Out-Null
-        Check 'The app has ended' (Wait-For { !(Get-Process MaccyPlus -ErrorAction SilentlyContinue) } 15)
+        Stop-Own 'The app has ended'
         if ($script:failed -and (Test-Path -LiteralPath (Join-Path $data 'logs'))) {
             Get-ChildItem -LiteralPath (Join-Path $data 'logs') -File | ForEach-Object { "--- $($_.Name)"; Get-Content -LiteralPath $_.FullName -Tail 60 }
         }
