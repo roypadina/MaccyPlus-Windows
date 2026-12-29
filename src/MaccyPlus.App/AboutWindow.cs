@@ -57,7 +57,7 @@ internal static class AboutWindow
             V(3,
                 LinkLine(PDFont.Small, new Run("Based on "), WebLink("Maccy", "https://github.com/p0deje/Maccy"),
                     new Run(" by Alexey Rodionov · "), WebLink("maccy.app", "https://maccy.app")),
-                LinkLine(PDFont.Small, new Run("Kudos to "), WebLink("Sasha Koss", "https://koss.nocorp.me"), new Run(" for help! 🏂")),
+                LinkLine(PDFont.Small, new Run("Kudos to "), WebLink("Sasha Koss", "https://koss.nocorp.me"), new Run(" for help!")),
                 Center("Special thank you to Tonia, Anna & Guy! ❤️", PDFont.Small),
                 Center("MaccyPlus © Roy Padina · Maccy © Alexey Rodionov · MIT", PDFont.Small)));
         return new Border { Child = group, Padding = new Thickness(24, 32, 24, 24) };

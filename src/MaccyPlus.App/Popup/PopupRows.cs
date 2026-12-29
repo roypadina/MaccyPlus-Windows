@@ -395,7 +395,8 @@ internal sealed partial class PopupView
 
     private sealed class ClipRow : ListBoxItem
     {
-        private const double ShortcutWidth = 76;
+        // Holding Alt or Shift shows longer shortcuts.
+        private static double ShortcutWidth(ItemModifiers held) => (held & (ItemModifiers.Alt | ItemModifiers.Shift | ItemModifiers.Win)) == 0 ? 50 : 80;
         private static readonly ControlTemplate Plain = new(typeof(ListBoxItem))
         {
             VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)),
@@ -438,7 +439,7 @@ internal sealed partial class PopupView
             var hasImage = result is not null && clip.Content(ClipFormat.Image) is not null;
             title = new(Title(clip), result?.Ranges.Where(r => r.Field == SearchField.Title) ?? [], settings.HighlightMatch);
             shortcut = PD.Text("", PDFont.Caption, PDColor.SecondaryInk);
-            shortcut.Width = ShortcutWidth;
+            shortcut.Width = ShortcutWidth(ItemModifiers.None);
             shortcut.TextAlignment = TextAlignment.Right;
             badge = PD.Text("", PDFont.SmallStrong);
             badge.Visibility = Visibility.Collapsed;
@@ -582,7 +583,8 @@ internal sealed partial class PopupView
             var held = view.shownModifiers;
             var options = KeyShortcut.ForKey(row.Shortcut, view.Settings);
             var hint = options.FirstOrDefault(key => key.IsVisible(options, held));
-            shortcut!.Text = hint.Key is { } keyText && Hotkey.TryParse(keyText, out var key)
+            shortcut!.Width = ShortcutWidth(held);
+            shortcut.Text = hint.Key is { } keyText && Hotkey.TryParse(keyText, out var key)
                 ? new Hotkey(key.Modifiers | PopupState.NativeModifiers(hint.Modifiers), key.VirtualKey).Text : "";
             var multi = on && view.state.Selected.Count > 1;
             var number = multi ? view.state.Selected.TakeWhile(id => id != row.Id).Count() : 0;

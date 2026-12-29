@@ -62,6 +62,8 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
+          # Dark: the drawn pictures show both, the photo of the desktop shows this one.
+          Set-ItemProperty HKCU:/Software/Microsoft/Windows/CurrentVersion/Themes/Personalize AppsUseLightTheme 0
           pwsh -NoProfile -STA -File tests/EndToEnd/end-to-end.ps1 -Program $env:LOCALAPPDATA/Programs/MaccyPlus -Shots desktop -DropClipboard
           exit $LASTEXITCODE
 

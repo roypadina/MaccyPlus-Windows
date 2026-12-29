@@ -158,7 +158,7 @@ internal sealed partial class SettingsPages
         var path = package.Source.Kind == SourceKind.Local ? package.Source.Payload :
             marketplace && Uri.TryCreate(package.SourceKey, UriKind.Absolute, out var address) ? address.AbsoluteUri : null;
         var header = V(3, PackageHeading(heading, controls),
-            description.Length > 0 ? Words(description, PDFont.Small, PDColor.SecondaryInk) : null,
+            description.Length > 0 && package.Providers.All(d => d.Description != description) ? Words(description, PDFont.Small, PDColor.SecondaryInk) : null,
             path is not null ? Words(path, PDFont.Small, PDColor.SecondaryInk) : null,
             problem.Length > 0 ? ProblemLine(problem) : null).Margin(16, 5, 16, 4);
         var providers = package.Providers.Select(WindowsProviderWords)

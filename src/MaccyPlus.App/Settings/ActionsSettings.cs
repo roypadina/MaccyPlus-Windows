@@ -43,7 +43,7 @@ internal sealed partial class SettingsPages
         var left = Box(Fill(list, bottom: tools), PDColor.Soft, PDRadius.Group).Margin(24, 4, 0, 18);
         var body = new Grid
         {
-            ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(244) }, new ColumnDefinition() },
+            ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(258) }, new ColumnDefinition() },
             RowDefinitions = { new RowDefinition { Height = GridLength.Auto }, new RowDefinition() },
             Children = { left, detail },
         };
@@ -52,8 +52,8 @@ internal sealed partial class SettingsPages
         Grid.SetColumn(detail, 1);
         body.SizeChanged += (_, e) =>
         {
-            var narrow = e.NewSize.Width < 610;
-            body.ColumnDefinitions[0].Width = new GridLength(narrow ? 0 : 244);
+            var narrow = e.NewSize.Width < 624;
+            body.ColumnDefinitions[0].Width = new GridLength(narrow ? 0 : 258);
             Grid.SetColumn(left, narrow ? 1 : 0);
             Grid.SetRowSpan(left, narrow ? 1 : 2);
             Grid.SetRow(detail, narrow ? 1 : 0);
@@ -118,7 +118,8 @@ internal sealed partial class SettingsPages
         var conditions = new List<UIElement?>
         {
             Buttons(new PDSegments<MatchMode>("Match mode", [(MatchMode.All, "Match ALL conditions"), (MatchMode.Any, "Match ANY condition")],
-                rule.MatchMode, value => EditRule(rule.Id, latest => latest with { MatchMode = value }))),
+                rule.MatchMode, value => EditRule(rule.Id, latest => latest with { MatchMode = value }))
+                { BorderThickness = new Thickness(1) }.Color(Border.BorderBrushProperty, PDColor.Stroke)),
         };
         conditions.AddRange(rule.Conditions.Select(condition => ConditionRow(rule.Id, condition)));
         conditions.Add(Buttons(Small("Add Condition", () => EditAndShow(rule.Id,

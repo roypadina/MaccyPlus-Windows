@@ -368,6 +368,7 @@ internal sealed partial class PopupView : Border
             var on = id == state.Lead;
             row.Button.Color(Control.BackgroundProperty, on ? PDColor.Accent : PDColor.Window);
             row.Title.Color(TextBlock.ForegroundProperty, on ? PDColor.OnAccent : PDColor.Ink);
+            row.Title.Margin = new Thickness(Settings.ShowApplicationIcons ? 0 : 5, 0, 0, 0); // in line with the titles above
             row.Key.Color(TextBlock.ForegroundProperty, on ? PDColor.OnAccent : PDColor.SecondaryInk);
         }
         list.PaintVisible();
@@ -547,14 +548,6 @@ internal sealed partial class PopupView : Border
     {
         var shape = new FrameworkElementFactory(typeof(Grid));
         shape.SetValue(Panel.BackgroundProperty, Brushes.Transparent);
-        var glyph = new FrameworkElementFactory(typeof(TextBlock));
-        glyph.SetValue(TextBlock.TextProperty, "\uE744");
-        glyph.SetValue(TextBlock.FontFamilyProperty, PDFont.IconFamily);
-        glyph.SetValue(TextBlock.FontSizeProperty, 9d);
-        glyph.SetResourceReference(TextBlock.ForegroundProperty, PDColor.SecondaryInk);
-        glyph.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Right);
-        glyph.SetValue(VerticalAlignmentProperty, VerticalAlignment.Bottom);
-        shape.AppendChild(glyph);
         var thumb = new Thumb
         {
             Width = 14, Height = 14, Cursor = Cursors.SizeNWSE, Focusable = false,
@@ -574,6 +567,7 @@ internal sealed partial class PopupView : Border
     internal void PictureSearch(string value)
     {
         search.Value = value;
+        query.CaretIndex = value.Length;
         SearchChanged(value);
     }
 

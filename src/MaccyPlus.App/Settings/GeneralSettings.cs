@@ -40,7 +40,7 @@ internal sealed partial class SettingsPages
                 new PDBlock(modifierNote)),
             new PDGroup("", new PDBlock(new PDButton("Notifications and sounds", () => OpenWindowsSettings("ms-settings:notifications"),
                 "Open Windows notification settings", PDButtonKind.Plain, glyph: PDGlyph.Open)
-                { HorizontalAlignment = HorizontalAlignment.Left }.Color(Control.ForegroundProperty, PDColor.Accent))));
+                { HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(-6, 0, 0, 0) }.Color(Control.ForegroundProperty, PDColor.Accent))));
     }
 
     private PDGroup GeneralOptions()
@@ -70,7 +70,7 @@ internal sealed partial class SettingsPages
             V(0, ToggleRow("Share anonymous usage data", share),
                 Words(usage.Explanation("Never what you copied, rule or plugin names, or the apps you use or ignore."),
                     PDFont.Small, PDColor.SecondaryInk).Margin(16, 0, 16, 4),
-                report.Margin(16, 0, 16, 4)));
+                report.Margin(16, 4, 16, 4)));
     }
 
     private void ShowLastUsageReport()

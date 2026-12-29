@@ -18,6 +18,7 @@ Add-Type -Namespace EndToEnd -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern void keybd_event(byte key, byte scan, uint flags, System.UIntPtr extra);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window);
 [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr window, System.Text.StringBuilder text, int size);
 [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr window, out uint process);
 '@
 
@@ -206,6 +207,17 @@ try {
     Send-Keys $escape
     Check 'Escape closes the pop-up and gives the keyboard back' (Wait-For { [EndToEnd.Native]::GetForegroundWindow() -eq $form.Handle } 5)
     Check 'Picking a clip sent nothing' ($got.Count -eq 0)
+
+    Send-Keys $win, $alt, $c
+    $null = Wait-For $popupHasKeys 5
+    Wait-Quiet 0.5
+    Send-Keys $ctrl, 0xBC
+    $title = { $words = New-Object Text.StringBuilder 200; $null = [EndToEnd.Native]::GetWindowText([EndToEnd.Native]::GetForegroundWindow(), $words, 200); "$words" }
+    Check 'Ctrl+, in the pop-up opens Settings' (Wait-For { (& $title) -eq 'MaccyPlus Settings' } 8)
+    Wait-Quiet 1
+    Save-Shot 'settings'
+    Send-Keys $alt, 0x73
+    Check 'Alt+F4 closes Settings, and the app goes on' ((Wait-For { (& $title) -ne 'MaccyPlus Settings' } 5) -and (Test-Answers))
 
     # A rule that runs by itself: once for each new copy, never for the start, the app's own writes or private copies.
     [IO.File]::WriteAllText($ruleFile, @"

@@ -85,7 +85,7 @@ internal static class GuidePages
         Shortcut("Reveal in Explorer", "win+ctrl+alt+f"),
         Hairline(),
         new PDToggle("Run the default action automatically", true, _ => { },
-            "When a matching value is copied.")));
+            "When a matching value is copied.").Margin(-16, 0, -16, 0)));
 
     private static FrameworkElement Shortcut(string name, string key) => Fill(Text(name, PDFont.Meta),
         left: Icon(BoltGlyph, 13, PDColor.SecondaryInk).Margin(0, 0, 7),
