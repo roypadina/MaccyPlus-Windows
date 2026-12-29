@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -17,9 +16,8 @@ public sealed class PopupViewTests
     [Fact]
     public void RealizesOnlyVisibleRowsAndNamesSearchResultsForAccessibility()
     {
-        InSta(() =>
+        Ui.Run(() =>
         {
-            Theme.Start(new Application(), dark: false);
             using var sample = new Sample(clips: false);
             var model = sample.Model;
             model.Settings.Update(s => s with { Size = 999 });
@@ -84,19 +82,5 @@ public sealed class PopupViewTests
             yield return child;
             foreach (var nested in Descendants(child)) yield return nested;
         }
-    }
-
-    private static void InSta(Action run)
-    {
-        ExceptionDispatchInfo? failure = null;
-        var thread = new Thread(() =>
-        {
-            try { run(); }
-            catch (Exception error) { failure = ExceptionDispatchInfo.Capture(error); }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        failure?.Throw();
     }
 }

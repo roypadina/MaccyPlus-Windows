@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -16,9 +15,8 @@ public sealed class SettingsPagesTests
     [Fact]
     public void PagesEditTheLiveModelAndKeepAnUnapprovedCommandDraft()
     {
-        OnSta(() =>
+        Ui.Run(() =>
         {
-            if (Application.Current is null) Theme.Start(new Application());
             using var sample = new Sample(clips: false, rules: false);
             var action = new ActionConfig
             {
@@ -84,20 +82,5 @@ public sealed class SettingsPagesTests
         if (root is T item) yield return item;
         foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
             foreach (var match in Elements<T>(child)) yield return match;
-    }
-
-    private static void OnSta(Action run)
-    {
-        ExceptionDispatchInfo? error = null;
-        var thread = new Thread(() =>
-        {
-            try { run(); }
-            catch (Exception e) { error = ExceptionDispatchInfo.Capture(e); }
-            finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        error?.Throw();
     }
 }
