@@ -1,11 +1,9 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Windows;
-using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MaccyPlus.App.Platform;
 using MaccyPlus.Core;
-using PadinaDesign;
 using PadinaKit;
 
 namespace MaccyPlus.App;
@@ -86,24 +84,14 @@ internal static class Program
         };
 
         AppModel? model = null;
-        AppUpdates? updates = null;
         app.Startup += async (_, _) =>
         {
             try
             {
-                using var icon = typeof(Program).Assembly.GetManifestResourceStream("MaccyPlus.ico")!;
-                var picture = new IconBitmapDecoder(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad)
-                    .Frames.MaxBy(frame => frame.PixelWidth);
-                PDLook.Start(app, AppName, new PDAccent(0x2F66A8, 0xA3CBF5), picture);
-                var kit = KitApp.From(typeof(Program).Assembly, AppName, "maccyplus-windows",
-                    "https://github.com/roypadina/MaccyPlus-Windows", FileLog.DataDirectory);
-                model = new AppModel(app, kit, log);
-                updates = new AppUpdates(app, kit, () => model.BusyWith, model.FinishWork, model.Quit);
+                Theme.Start(app);
+                model = new AppModel(AppServices.Windows(log, notices));
                 await model.Start(options, instance.StopTaking);
-                if (model.IsEnding) return;
-                await updates.Start(options);
-                starts.Ready(HandleStart);
-                if (options.Action == StartAction.InstallUpdate) await updates.Install();
+                starts.Ready(model.HandleStart);
             }
             catch (Exception e)
             {
@@ -115,24 +103,9 @@ internal static class Program
         app.Exit += (_, _) =>
         {
             instance.StopTaking();
-            updates?.Dispose();
             model?.Dispose();
         };
         return app.Run();
-
-        async Task HandleStart(StartOptions request)
-        {
-            if (model is null || updates is null || model.IsEnding) return;
-            if (request.Action == StartAction.Quit)
-            {
-                model.Quit();
-                return;
-            }
-            await updates.ApplyOutcome(request);
-            if (model.IsEnding) return;
-            if (request.Action == StartAction.InstallUpdate) await updates.Install();
-            else model.HandleStart(request);
-        }
     }
 
     private static void LogCrash(ILog log, string context, Exception? exception)
