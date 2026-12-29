@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build
+        timeout-minutes: 10
+        run: dotnet build MaccyPlus.sln -c Release
+
+      - name: Core tests
+        timeout-minutes: 5
+        run: dotnet test tests/MaccyPlus.Core.Tests -c Release --no-build
+
+      - name: Enable English OCR
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $name = 'Language.OCR~~~en-US~0.0.1.0'
+          $ocr = Get-WindowsCapability -Online -Name $name
+          if ($ocr.State -ne 'Installed') { Add-WindowsCapability -Online -Name $name }
+
+      - name: Windows tests
+        timeout-minutes: 5
+        env:
+          MACCYPLUS_TEST_CLIPBOARD: "1"
+        run: dotnet test tests/MaccyPlus.App.Tests -c Release --no-build
+
+      - name: Published app and plugin worker
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $env:MACCYPLUS_PROGRAM = Join-Path $env:LOCALAPPDATA 'Programs/MaccyPlus'
+          ./publish.ps1 -Out $env:MACCYPLUS_PROGRAM
+          dotnet test tests/MaccyPlus.App.Tests -c Release --no-build --filter "FullyQualifiedName~SetupTests|FullyQualifiedName~ThePackagedHost|FullyQualifiedName~AnOversizedFrame"
+          exit $LASTEXITCODE
+
+      - name: Pictures
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: dotnet run --project tools/Pictures -c Release --no-build -- pictures
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures
+          path: pictures
