@@ -230,7 +230,7 @@ internal sealed class KitParts : IDisposable
         if (actions > 0) lines.Add(("Rule actions", actions.ToString("N0", CultureInfo.CurrentCulture)));
         lines.Add(("Price paid", "$0.00"));
         return new($"{count} picks from history.\nNone of them retyped. 🎯", lines,
-            "MaccyPlus is free, open source and made by one person.\nTip the human behind the clipboard?",
+            "MaccyPlus is free, open source\nand made by one person.\nTip the human behind the clipboard?",
             "I only ask after a pick from history or a rule action —\nat most 3× a year.");
     }
 

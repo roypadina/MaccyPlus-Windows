@@ -17,22 +17,17 @@ internal static class Welcome
         model.Kit.MakeWay();
         if (window is null)
         {
-            void Close() => window?.Close();
-            window = new PDWindow("Welcome", Body(model, Close, () =>
-            {
-                Close();
-                model.Kit.Guide.ShowTour();
-            }), Width);
+            window = new PDWindow("Welcome", Body(model, () => window?.Close()), Width);
             window.Closed += (_, _) => window = null;
         }
         window.Bring();
     }
 
-    internal static PDSetupSheet Body(AppModel model, Action close, Action guide)
+    internal static FrameworkElement Body(AppModel model, Action close)
     {
         var settings = model.Settings.Current;
         var shortcut = Hotkey.TryParse(settings.PopupShortcut, out var key) &&
-            model.Shortcuts.GetValueOrDefault(new(HotkeyPurpose.Popup))?.Problem is null ? $" or press {key.Text}" : "";
+            model.Shortcuts.GetValueOrDefault(new(HotkeyPurpose.Popup))?.Problem is null ? key.Text : null;
         var enter = settings.PasteByDefault ? "paste" : "copy";
         var state = model.Kit.ReadSignIn();
         var startStatus = Text(StartupStatus(state), PDFont.Meta, PDColor.SecondaryInk, wrap: true);
@@ -47,28 +42,34 @@ internal static class Welcome
         startStatus.Visibility = state == SignInState.SwitchedOffInWindows ? Visibility.Visible : Visibility.Collapsed;
 
         var support = model.Kit.SupportEntry();
-        return new PDSetupSheet("Welcome to MaccyPlus",
-            "Keep what you copy. Open links, look up ticket keys or tidy terminal commands with an action.",
-            V(16,
-                Point(PDGlyph.Clipboard, "Open your clipboard history",
-                    $"Click the MaccyPlus tray icon{shortcut}. Type to search, then press Enter to {enter} the selected item."),
-                Point(PDGlyph.Up, "Look by the clock",
-                    "If you don't see the icon, click the small arrow in the taskbar corner. You can drag the icon out so it stays visible."),
-                Point(PDGlyph.Filter, "Make a rule for your copies",
-                    "Right-click an item to see its actions. Set up rules and shortcuts in Settings › Actions."),
+        var done = new PDButton("Done", close, "Close this window", PDButtonKind.Filled, small: true).Default().Cancel();
+        done.HorizontalAlignment = HorizontalAlignment.Right;
+        return new Border
+        {
+            Padding = new Thickness(24),
+            Child = V(16,
+                Fill(V(4, Text("Welcome to MaccyPlus", PDFont.Sentence, wrap: true).Heading(1),
+                    Text("You copy a Jira key, a link or a terminal command, then open, search or tidy it by hand. MaccyPlus keeps your clipboard history and does that next step for you.",
+                        PDFont.Body, PDColor.SecondaryInk, wrap: true)),
+                    left: new Image { Source = PDLook.AppIcon, Width = 56, Height = 56, VerticalAlignment = VerticalAlignment.Top }.Smooth().Margin(0, 0, 12)),
+                Point(PDGlyph.Clipboard, "MaccyPlus lives in the system tray.",
+                    $"Click its icon{(shortcut is null ? "" : $" or press {shortcut}")} to open your history. Type to search, then press Enter to {enter} an item."),
+                Point(GuidePages.BoltGlyph, "Actions work on what you copy.",
+                    "Right-click an item to open a Jira key, search a link or unwrap a copied command. Rules and per-action shortcuts live in Settings › Actions."),
+                Point("\uE897", "Icon missing?",
+                    "Click the arrow near the clock to see the taskbar's hidden icons. Drag MaccyPlus to the taskbar to keep it visible."),
                 V(6, new PDGroup("", start), startStatus.Margin(6, 0, 6)),
-                Box(Fill(Text("Free and open source", PDFont.Title, wrap: true),
-                    right: new PDButton(support.Title, () => support.Run?.Invoke(), "Open Ko-fi in your browser", small: true).Margin(8)),
-                    PDColor.Soft, PDRadius.Group, 12, 10, PDColor.Stroke)),
-            [new PDButton("Done", close, "Close this window", PDButtonKind.Filled).Default().Cancel()],
-            leading: new PDButton("MaccyPlus Guide", guide, "Open the seven-page tour") { HorizontalAlignment = HorizontalAlignment.Left },
-            sign: new Image { Source = PDLook.AppIcon, Width = 52, Height = 52, VerticalAlignment = VerticalAlignment.Top }.Smooth());
+                Box(Fill(V(2, Text("Free and open source", PDFont.Title, wrap: true).Heading(2),
+                        Text("If MaccyPlus saves you time, a coffee on Ko-fi keeps the next one coming.", PDFont.Meta, PDColor.SecondaryInk, wrap: true)),
+                        right: new PDButton(support.Title, () => support.Run?.Invoke(), "Open Ko-fi in your browser", small: true).Margin(12)),
+                    PDColor.Soft, PDRadius.Group, 12, 12, PDColor.Stroke), done),
+        }.Color(Border.BackgroundProperty, PDColor.Window);
     }
 
     private static string StartupStatus(SignInState state) => state == SignInState.SwitchedOffInWindows
         ? "MaccyPlus is switched off in Windows Settings › Apps › Startup." : "";
 
     private static FrameworkElement Point(string glyph, string title, string detail) =>
-        Fill(V(2, Text(title, PDFont.Title), Text(detail, PDFont.Body, PDColor.SecondaryInk, wrap: true)),
+        Fill(V(2, Text(title, PDFont.Title, wrap: true), Text(detail, PDFont.Body, PDColor.SecondaryInk, wrap: true)),
             left: new PDSign(PDRole.News, glyph, 32) { VerticalAlignment = VerticalAlignment.Top }.Margin(0, 0, 12));
 }
