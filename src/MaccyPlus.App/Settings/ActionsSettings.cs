@@ -40,9 +40,8 @@ internal sealed partial class SettingsPages
         ruleList = list;
         var detail = ruleDetail = new Border();
         var terminal = Small("Terminal apps…", () => ShowSheet("Terminal apps", 480, TerminalAppsSheet));
-        var presets = Small("Restore Presets", RestorePresets, "Add the built-in rules that are missing");
-        terminal.HorizontalAlignment = presets.HorizontalAlignment = HorizontalAlignment.Left;
-        var tools = V(4, Divider(), terminal, Divider(), presets).Margin(16, 0, 16, 8);
+        terminal.HorizontalAlignment = HorizontalAlignment.Left;
+        var tools = V(4, Divider(), terminal).Margin(16, 0, 16, 8);
         var left = Box(Fill(list, bottom: tools), PDColor.Soft, PDRadius.Group).Margin(24, 4, 0, 18);
         var body = new Grid
         {
@@ -100,9 +99,6 @@ internal sealed partial class SettingsPages
         rules.RemoveAt(old);
         rules.Insert(Math.Clamp(index, 0, rules.Count), rule);
     });
-
-    private void RestorePresets() => UpdateRules(rules =>
-        rules.AddRange(RuleStore.Presets().Where(preset => rules.All(rule => !rule.Name.Equals(preset.Name, StringComparison.OrdinalIgnoreCase)))));
 
     private void ShowRule(bool fromTop = false)
     {

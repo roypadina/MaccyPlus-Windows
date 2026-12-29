@@ -71,9 +71,8 @@ internal sealed partial class SettingsPages
             var marketRows = addresses.Select(address => (UIElement)MarketplaceRow(address, indices.FirstOrDefault(index => index.Address == address),
                 model.Plugins.RefreshProblems.GetValueOrDefault(address))).ToList();
             marketRows.Add(Buttons(
-                PluginButton("Refresh", () => _ = RefreshMarkets(), "Check for available plugins", PDGlyph.Refresh),
-                PluginButton("Add marketplace…", () => ShowSheet("Add marketplace", 470, close => MarketplaceSheet(close)), glyph: PDGlyph.Add),
-                PluginButton("Reload Plugins", () => Try(model.Plugins.Reload, "Plugins could not be loaded."), "Read installed plugins and local folders again")));
+                PluginButton("Refresh", () => _ = RefreshMarkets(), "Read plugins and marketplaces again", PDGlyph.Refresh),
+                PluginButton("Add marketplace…", () => ShowSheet("Add marketplace", 470, close => MarketplaceSheet(close)), glyph: PDGlyph.Add)));
             markets.Set([.. marketRows]);
 
             var entries = indices.SelectMany(m => m.Index.Plugins.Where(p => Matches(p.Name, p.Description))
@@ -215,6 +214,7 @@ internal sealed partial class SettingsPages
 
     private Task RefreshMarkets() => PluginWork("Refreshing marketplaces…", async stop =>
     {
+        model.Plugins.Reload(); // a local folder may have new files
         try { await model.Plugins.Refresh(stop); }
         finally { refreshedIndexes = true; }
     });
