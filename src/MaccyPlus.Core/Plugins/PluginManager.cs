@@ -230,7 +230,7 @@ public sealed class PluginManager : IDisposable
 
     private static string LocalFolder(string folder)
     {
-        try { return PluginFiles.FullPath(folder); }
+        try { return PluginFiles.Base(folder); }
         catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
         {
             throw new ActionException("Invalid local plugin folder.");

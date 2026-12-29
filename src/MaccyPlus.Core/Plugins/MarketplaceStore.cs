@@ -20,7 +20,7 @@ public sealed class MarketplaceStore
 
     public MarketplaceStore(string dataDirectory, Uri? officialAddress = null)
     {
-        data = PluginFiles.FullPath(dataDirectory);
+        data = PluginFiles.Base(dataDirectory);
         OfficialAddress = officialAddress ?? MarketplaceResolver.OfficialAddress;
         MarketplaceResolver.RequireHttps(OfficialAddress);
         InstalledDirectory = Path.Combine(data, "plugins");

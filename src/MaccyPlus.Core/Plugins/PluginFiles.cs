@@ -44,6 +44,19 @@ internal static class PluginFiles
         return full;
     }
 
+    /// <summary>
+    /// The folder itself, reached without links: AppData itself may be moved with a junction, and that is the user's choice.
+    /// A link at or below the folder is still refused.
+    /// </summary>
+    internal static string Base(string path)
+    {
+        var full = FullPath(path);
+        if (Path.GetDirectoryName(full) is not { } parent) return full;
+        parent = Base(parent);
+        var target = Directory.Exists(parent) ? new DirectoryInfo(parent).ResolveLinkTarget(returnFinalTarget: true) : null;
+        return Path.Combine(target is null ? parent : Base(target.FullName), Path.GetFileName(full));
+    }
+
     internal static void RequireUnlinked(string path)
     {
         for (string? current = FullPath(path); current is not null; current = Path.GetDirectoryName(current))
