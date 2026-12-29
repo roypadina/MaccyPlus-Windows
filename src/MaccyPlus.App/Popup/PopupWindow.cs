@@ -201,7 +201,7 @@ internal sealed class PopupWindow : Window
     {
         var settings = model.Settings.Current;
         var width = resizeWidth ?? settings.WindowSize.Width;
-        var height = resizeHeight is { } cap ? Math.Min(cap, view.NaturalHeight) : view.DesiredHeight;
+        var height = resizeHeight is { } cap ? Math.Min(cap, view.NaturalHeight(width)) : view.DesiredHeight;
         var screen = ChosenScreen(settings.PopupScreen);
         var centerOnScreen = fixedOrigin is null && anchor == PopupAnchor.ScreenCenter && screen is not null;
         var origin = fixedOrigin ?? (anchor == PopupAnchor.LastPosition

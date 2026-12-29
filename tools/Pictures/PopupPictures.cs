@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Threading;
+using System.Windows.Media;
 using MaccyPlus.App;
 using MaccyPlus.App.Popup;
 using MaccyPlus.Core;
@@ -25,14 +26,21 @@ internal static class PopupPictures
             if (only.Count > 0 && !only.Contains(scene)) continue;
             try
             {
-                PDLook.Use(dark, highContrast: scene == "popup-contrast");
+                var contrast = scene == "popup-contrast";
+                PDLook.Use(dark, highContrast: contrast);
+                if (contrast && !HasContrastGround(dark))
+                {
+                    Console.WriteLine($"Skipping popup-contrast-{(dark ? "dark" : "light")}: the active Windows contrast colors do not supply that background.");
+                    continue;
+                }
                 using var sample = new Sample();
                 var model = sample.Model;
                 model.Settings.Update(s => s with
                 {
                     ShowApplicationIcons = true,
                     ShowFooter = scene != "popup-footer-hidden",
-                    HighlightMatch = scene == "popup-search" ? HighlightMatch.Color : HighlightMatch.Bold,
+                    HighlightMatch = HighlightMatch.Bold,
+                    PinTo = scene == "popup-pinned" ? PinTo.Bottom : PinTo.Top,
                     Size = scene == "popup-999" ? 999 : s.Size,
                     WindowSize = scene is "popup-narrow" ? new(300, 400) : new(450, 520),
                 });
@@ -53,7 +61,7 @@ internal static class PopupPictures
                         sample.Add($"Meeting note {i} from the sample project", "notepad.exe");
                 if (scene == "popup-stack")
                     Complete(model.StartStack([ticket, link, label, image], ItemModifiers.None));
-                if (scene == "popup-paused") model.SetPaused(true);
+                if (scene is "popup-paused" or "popup-narrow") model.SetPaused(true);
                 var longText = scene == "preview-long"
                     ? sample.Add("Can you send me the address of the print shop again? I want to pick up the posters before they close at six this evening", "OUTLOOK.EXE")
                     : null;
@@ -75,7 +83,7 @@ internal static class PopupPictures
                     "preview-text" => ticket,
                     "preview-link" => link,
                     "preview-image" => image,
-                    "preview-label" or "popup-label-selected" => label,
+                    "preview-label" or "popup-label-selected" or "popup-pinned" => label,
                     "preview-long" => longText,
                     "popup-rtl" => rtl,
                     _ => null,
@@ -97,6 +105,14 @@ internal static class PopupPictures
             finally { PDLook.Use(dark); }
         }
         return failures;
+    }
+
+    private static bool HasContrastGround(bool dark)
+    {
+        var ground = ((SolidColorBrush)Application.Current.FindResource(PDColor.Window)).Color;
+        if (dark) return ground == Colors.Black;
+        var ink = ((SolidColorBrush)Application.Current.FindResource(PDColor.Ink)).Color;
+        return ground.R + ground.G + ground.B > ink.R + ink.G + ink.B;
     }
 
     private static void Complete(Task task)

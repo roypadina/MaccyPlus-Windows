@@ -8,6 +8,8 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Effects;
+using ShapePath = System.Windows.Shapes.Path;
 using System.Windows.Threading;
 using MaccyPlus.App.Platform;
 using MaccyPlus.Core;
@@ -29,9 +31,9 @@ internal sealed partial class PopupView
         list.PaintVisible();
         if (footerRows.TryGetValue(footerIds[0], out var clear))
         {
-            var all = modifiers.HasFlag(ItemModifiers.Shift);
+            var all = ShowsClearAll(modifiers);
             clear.Title.Text = all ? "Clear all" : "Clear";
-            clear.Key.Text = all ? "Ctrl+Alt+Shift+Backspace" : "Ctrl+Alt+Backspace";
+            clear.Key.Text = KeyText(all ? "Ctrl+Alt+Shift+Backspace" : "Ctrl+Alt+Backspace");
             AutomationProperties.SetName(clear.Button, clear.Title.Text);
         }
     }
@@ -87,8 +89,14 @@ internal sealed partial class PopupView
         HighlightMatch kind, string ink = PDColor.Ink, bool wrap = false)
     {
         var words = PD.Said(text, font, ink, wrap);
+        HighlightWords(words, text, matches.OrderBy(r => r.Start), kind);
+        return words;
+    }
+
+    internal static void HighlightWords(TextBlock words, string text, IEnumerable<ClipMatchRange> matches, HighlightMatch kind)
+    {
         var end = 0;
-        foreach (var range in matches.OrderBy(r => r.Start))
+        foreach (var range in matches)
         {
             var start = Math.Max(end, range.Start);
             var finish = Math.Min(text.Length, range.Start + range.Length);
@@ -110,7 +118,6 @@ internal sealed partial class PopupView
             end = finish;
         }
         if (end > 0 && end < text.Length) words.Inlines.Add(new Run(text[end..]));
-        return words;
     }
 
     private static Brush? Swatch(string text)
@@ -126,7 +133,7 @@ internal sealed partial class PopupView
     private static string Title(Clip clip) => clip.Title.Length > 0 ? clip.Title :
         clip.Content(ClipFormat.Image) is not null ? "Image" : "Untitled clip";
 
-    private static string AppName(Clip clip) => Path.GetFileNameWithoutExtension(clip.SourceApp) ?? "";
+    private static string AppName(Clip clip) => Path.GetFileNameWithoutExtension(clip.SourceApp ?? clip.SourcePath) ?? "";
 
     private static string RowName(Clip clip, int? count) => string.Join(", ", new[]
     {
@@ -134,11 +141,12 @@ internal sealed partial class PopupView
         count switch { null => null, 1 => "1 action", _ => $"{count} actions" },
     }.Where(part => !string.IsNullOrEmpty(part)));
 
-    private static string ActionKey(int index) => index < 9 ? $"Ctrl+Alt+{index + 1}" : "";
+    private static string KeyText(string? key) => Hotkey.TryParse(key, out var hotkey) ? hotkey.Text : "";
+    private static string ActionKey(int index) => index < 9 ? new Hotkey(HotkeySpec.Control | HotkeySpec.Alt, (uint)('1' + index)).Text : "";
     private static string ActionName(ActionEngine.ResolvedAction action, int index) =>
         index == 0 ? $"{action.Descriptor.Name}  •  default" : action.Descriptor.Name;
 
-    private static Button LineButton(string label, FrameworkElement title, FrameworkElement key, Action action, double height = RowHeight)
+    private static Button LineButton(string label, FrameworkElement title, FrameworkElement key, Action action, double height = RowHeight, bool inset = true)
     {
         var chrome = new FrameworkElementFactory(typeof(Border));
         chrome.SetValue(CornerRadiusProperty, new CornerRadius(PDRadius.Field));
@@ -146,11 +154,13 @@ internal sealed partial class PopupView
         {
             RelativeSource = new(System.Windows.Data.RelativeSourceMode.TemplatedParent)
         });
-        chrome.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(HorizontalAlignmentProperty, new TemplateBindingExtension(Control.HorizontalContentAlignmentProperty));
+        chrome.AppendChild(presenter);
         var template = new ControlTemplate(typeof(Button)) { VisualTree = chrome };
         var focus = new Trigger { Property = IsKeyboardFocusedProperty, Value = true };
-        focus.Setters.Add(new Setter(BorderBrushProperty, new DynamicResourceExtension(PDColor.Accent)));
-        focus.Setters.Add(new Setter(BorderThicknessProperty, new Thickness(1)));
+        focus.Setters.Add(new Setter(Control.BorderBrushProperty, new DynamicResourceExtension(PDColor.Accent)));
+        focus.Setters.Add(new Setter(Control.BorderThicknessProperty, new Thickness(1)));
         chrome.SetBinding(BorderBrushProperty, new System.Windows.Data.Binding(nameof(Control.BorderBrush))
         {
             RelativeSource = new(System.Windows.Data.RelativeSourceMode.TemplatedParent)
@@ -160,10 +170,18 @@ internal sealed partial class PopupView
             RelativeSource = new(System.Windows.Data.RelativeSourceMode.TemplatedParent)
         });
         template.Triggers.Add(focus);
+        var columns = new Grid();
+        columns.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+        columns.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        columns.Children.Add(title);
+        columns.Children.Add(key.Margin(6, 0, 0));
+        Grid.SetColumn(key, 1);
         var button = new Button
         {
             Background = Brushes.Transparent, BorderThickness = new Thickness(0), Template = template, Height = height,
-            Content = PD.Fill(title, right: key.Margin(6, 0, 0)).Margin(5, 0, 9),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Content = inset ? columns.Margin(5, 0, 9) : columns,
         }.Named(label);
         button.Click += (_, _) => action();
         return button;
@@ -292,9 +310,9 @@ internal sealed partial class PopupView
                 () => model.Run(action, item), ActionKey(index), Bolt)));
             if (entries.Count > 0) entries.Add(null);
             entries.AddRange([
-                new("Edit Clip…", () => model.EditItem(item), "Ctrl+Shift+E", PDGlyph.Edit),
-                new(item.IsPinned ? "Unpin" : "Pin", () => model.History.TogglePin(item.Id), Settings.PinShortcut ?? "", Pin),
-                new("Delete", () => model.History.Delete(item.Id), Settings.DeleteShortcut ?? "", PDGlyph.Delete),
+                new("Edit Clip…", () => model.EditItem(item), KeyText("Ctrl+Shift+E"), PDGlyph.Edit),
+                new(item.IsPinned ? "Unpin" : "Pin", () => model.History.TogglePin(item.Id), KeyText(Settings.PinShortcut), Pin),
+                new("Delete", () => model.History.Delete(item.Id), KeyText(Settings.DeleteShortcut), PDGlyph.Delete),
             ]);
         }
         else entries.AddRange([new("Show Paste Stack", TogglePreview), new("End Paste Stack", model.EndStack)]);
@@ -336,6 +354,7 @@ internal sealed partial class PopupView
             ItemsPanel = new ItemsPanelTemplate(panel);
             var items = new FrameworkElementFactory(typeof(ItemsPresenter));
             var scroll = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ScrollViewer");
+            scroll.SetValue(StyleProperty, view.ScrollStyle(ScrollGutter + 5));
             scroll.SetValue(ScrollViewer.CanContentScrollProperty, true);
             scroll.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled);
             scroll.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
@@ -371,6 +390,7 @@ internal sealed partial class PopupView
 
     private sealed class ClipRow : ListBoxItem
     {
+        private const double ShortcutWidth = 76;
         private static readonly ControlTemplate Plain = new(typeof(ListBoxItem))
         {
             VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)),
@@ -378,7 +398,9 @@ internal sealed partial class PopupView
 
         private readonly PopupView view;
         private Border? face, label;
-        private TextBlock? title, shortcut, badge, labelText, bolt, count;
+        private PopupTitleText? title;
+        private TextBlock? shortcut, badge, labelText, count;
+        private ShapePath? bolt;
         private PDButton? action;
         private Image? image, icon;
         private int binding;
@@ -409,13 +431,13 @@ internal sealed partial class PopupView
             var result = entry.Result;
             var isStack = entry.Stack is not null;
             var hasImage = result is not null && clip.Content(ClipFormat.Image) is not null;
-            title = Words(Title(clip), PDFont.Meta, result?.Ranges.Where(r => r.Field == SearchField.Title) ?? [], settings.HighlightMatch);
+            title = new(Title(clip), result?.Ranges.Where(r => r.Field == SearchField.Title) ?? [], settings.HighlightMatch);
             shortcut = PD.Text("", PDFont.Caption, PDColor.SecondaryInk);
-            shortcut.MinWidth = entry.Shortcut.Length > 0 ? 40 : 0;
+            shortcut.Width = ShortcutWidth;
             shortcut.TextAlignment = TextAlignment.Right;
             badge = PD.Text("", PDFont.SmallStrong);
             badge.Visibility = Visibility.Collapsed;
-            bolt = PD.Icon(Bolt, 12, PDColor.SecondaryInk);
+            bolt = PopupGlyph.FilledBolt();
             count = PD.Text("", PDFont.Meta, PDColor.SecondaryInk);
             action = new PDButton("", () =>
             {
@@ -423,10 +445,9 @@ internal sealed partial class PopupView
                 view.ShowMenu(this, entry);
             }, "Actions for this clip", PDButtonKind.Plain)
             {
-                Content = PD.H(3, bolt, count), Height = RowHeight, Padding = new Thickness(3, 0, 3, 0),
+                Content = PD.H(4, bolt, count), Height = RowHeight, Padding = new Thickness(3, 0, 4, 0),
                 Visibility = Visibility.Collapsed,
             }.Named("Actions for this clip");
-            UIElement? labelView = null;
             label = null;
             labelText = null;
             if (clip.Label is { Length: > 0 } value)
@@ -434,33 +455,32 @@ internal sealed partial class PopupView
                 labelText = Words(value, PDFont.SmallStrong with { Size = 10 }, result?.Ranges.Where(r => r.Field == SearchField.Label) ?? [],
                     settings.HighlightMatch, PDColor.Accent);
                 label = PD.Box(labelText, PDColor.AccentPale, 8, 5, 0);
-                label.MaxWidth = 112;
                 label.Height = 16;
                 label.VerticalAlignment = VerticalAlignment.Center;
-                labelView = label.Margin(0, 0, 5);
+                label.Margin = new Thickness(0, 0, 5, 0);
             }
-            icon = new Image { Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center }.Smooth().Margin(0, 0, 5);
-            icon.Visibility = Visibility.Collapsed;
+            icon = new Image { Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center }.Smooth();
             var appIcon = settings.ShowApplicationIcons && view.picture ? SampleIcon(clip.SourceApp) : icon;
+            var iconSlot = new Border { Width = 14, Child = appIcon }.Margin(0, 0, 5);
             UIElement? swatch = settings.ShowHexColorSwatch && Swatch(clip.Title) is { } color
                 ? new Border { Background = color, Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center }.Margin(0, 0, 5)
                 : null;
             image = new Image
             {
                 Height = hasImage ? settings.ImageMaxHeight : 0, MaxWidth = 340, Stretch = Stretch.Uniform,
-                HorizontalAlignment = HorizontalAlignment.Left,
+                HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
             }.Smooth();
-            var pictureBody = new Grid();
+            var pictureBody = new Grid { ClipToBounds = true };
             pictureBody.Children.Add(title);
             if (hasImage) pictureBody.Children.Add(image);
-            var end = PD.H(3, action, shortcut, badge);
-            if (entry.Stack is { } stack)
-                end.Children.Add(PD.Box(PD.Text(stack.Items.Count.ToString(CultureInfo.InvariantCulture), PDFont.SmallStrong), PDColor.Track, 10, 5, 1));
+            var right = entry.Stack is { } stack ? view.StackCount(stack.Items.Count) :
+                PD.Fill(shortcut, left: action, right: badge.Margin(3, 0, 0));
+            var main = new RowContent(label, swatch, pictureBody);
             face = new Border
             {
                 Height = isStack ? RowHeight : view.RowExtent(entry) - (entry.Separator ? DividerHeight : 0),
-                CornerRadius = new CornerRadius(PDRadius.Field), Padding = new Thickness(5, 0, 9, 0),
-                Child = PD.Fill(pictureBody, left: PD.H(0, appIcon, labelView, swatch), right: end),
+                CornerRadius = new CornerRadius(PDRadius.Field), Padding = new Thickness(5, 0, 12, 0),
+                Child = PD.Fill(main, left: iconSlot, right: right),
             };
             var cell = PD.V(0);
             if (entry.Separator) cell.Children.Add(new Border
@@ -471,8 +491,21 @@ internal sealed partial class PopupView
             {
                 var deck = new Grid { Height = StackHeight };
                 for (var i = Math.Min(2, entry.Stack!.Items.Count - 1); i > 0; i--)
-                    deck.Children.Add(PD.Box(null, PDColor.Soft, PDRadius.Field).Margin(i * 5, i * 5, i * 5, StackHeight - RowHeight - i * 5));
+                {
+                    var card = PD.Box(null, PDColor.Soft, PDRadius.Field);
+                    card.Height = RowHeight;
+                    card.VerticalAlignment = VerticalAlignment.Top;
+                    card.Margin = new Thickness(i * 5, i * 5, i * 5, 0);
+                    deck.Children.Add(card);
+                }
                 face.VerticalAlignment = VerticalAlignment.Top;
+                if (view.highContrast)
+                    foreach (var card in deck.Children.OfType<Border>()) Outline(card, PDColor.ControlEdge, true);
+                else
+                {
+                    foreach (var card in deck.Children.OfType<Border>()) card.Effect = StackShadow;
+                    face.Effect = StackShadow;
+                }
                 deck.Children.Add(face);
                 cell.Children.Add(deck);
             }
@@ -508,7 +541,6 @@ internal sealed partial class PopupView
                 var bitmap = await view.Picture(png, (int)Math.Ceiling(340 * Math.Max(scale, 1)));
                 if (bitmap is null || version != binding || !view.active) return;
                 image!.Source = bitmap.Source;
-                image.Width = Math.Min(340, (double)bitmap.Width / bitmap.Height * settings.ImageMaxHeight);
                 title!.Visibility = Visibility.Collapsed;
             }
 
@@ -517,7 +549,6 @@ internal sealed partial class PopupView
                 var bitmap = await Task.Run(() => view.model.Apps.Icon(path));
                 if (bitmap is null || version != binding || !view.active) return;
                 icon!.Source = bitmap;
-                icon.Visibility = Visibility.Visible;
             }
         }
 
@@ -527,16 +558,19 @@ internal sealed partial class PopupView
             var on = view.state.Selected.Contains(row.Id);
             var ink = on ? PDColor.OnAccent : PDColor.Ink;
             var quiet = on ? PDColor.OnAccent : PDColor.SecondaryInk;
-            face.Color(BackgroundProperty, on ? PDColor.Accent : row.Stack is not null ? PDColor.Soft : PDColor.Window);
-            title!.Color(TextBlock.ForegroundProperty, ink);
+            if (on) face.Color(BackgroundProperty, PDColor.Accent);
+            else if (row.Stack is not null) face.Color(BackgroundProperty, PDColor.Soft);
+            else face.Background = Brushes.Transparent;
+            title!.Words.Color(TextBlock.ForegroundProperty, ink);
             shortcut!.Color(TextBlock.ForegroundProperty, quiet);
             badge!.Color(TextBlock.ForegroundProperty, ink);
-            bolt!.Color(TextBlock.ForegroundProperty, quiet);
+            bolt!.Color(ShapePath.FillProperty, quiet);
             count!.Color(TextBlock.ForegroundProperty, ink);
             if (label is not null)
             {
                 label.Color(BackgroundProperty, on ? PDColor.OnAccent : PDColor.AccentPale);
                 labelText!.Color(TextBlock.ForegroundProperty, PDColor.Accent);
+                Outline(label, PDColor.ControlEdge, view.highContrast);
             }
             var held = view.shownModifiers;
             var options = KeyShortcut.ForKey(row.Shortcut, view.Settings);
@@ -550,7 +584,58 @@ internal sealed partial class PopupView
         }
     }
 
-    private static FrameworkElement SampleIcon(string? app)
+    private static readonly DropShadowEffect StackShadow = MakeStackShadow();
+
+    private static DropShadowEffect MakeStackShadow()
+    {
+        var shadow = new DropShadowEffect { BlurRadius = 3, ShadowDepth = 1, Direction = 270, Opacity = .18 };
+        shadow.Freeze();
+        return shadow;
+    }
+
+    private FrameworkElement StackCount(int count)
+    {
+        var text = PD.Text(count.ToString(CultureInfo.InvariantCulture), PDFont.SmallStrong with { Size = 11 });
+        text.HorizontalAlignment = HorizontalAlignment.Center;
+        text.Padding = new Thickness(0);
+        var badge = new Border
+        {
+            MinWidth = 16, Height = 18, CornerRadius = new CornerRadius(9),
+            VerticalAlignment = VerticalAlignment.Center, Padding = new Thickness(3, 0, 3, 0), Child = text,
+        };
+        if (highContrast)
+        {
+            badge.Color(BackgroundProperty, PDColor.Ink);
+            text.Color(TextBlock.ForegroundProperty, PDColor.Window);
+        }
+        else
+        {
+            badge.Background = new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x53, 0x5D, 0x7E));
+            text.Foreground = Brushes.White;
+        }
+        return badge;
+    }
+
+    private sealed class RowContent : DockPanel
+    {
+        private readonly Border? label;
+
+        internal RowContent(Border? label, UIElement? swatch, UIElement content)
+        {
+            this.label = label;
+            if (label is not null) Children.Add(label);
+            if (swatch is not null) Children.Add(swatch);
+            Children.Add(content);
+        }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            if (label is not null) label.MaxWidth = Math.Min(112, availableSize.Width * .44);
+            return base.MeasureOverride(availableSize);
+        }
+    }
+
+    private static FrameworkElement SampleIcon(string? app, int size = 14)
     {
         var (glyph, role) = app?.ToLowerInvariant() switch
         {
@@ -562,8 +647,8 @@ internal sealed partial class PopupView
             _ => (PDGlyph.File, PDRole.Waiting),
         };
         var icon = PD.Box(PD.Icon(glyph, 9, PDColor.RoleInk(role)), PDColor.RolePill(role), 3);
-        icon.Width = icon.Height = 14;
+        icon.Width = icon.Height = size;
         icon.VerticalAlignment = VerticalAlignment.Center;
-        return icon.Margin(0, 0, 5);
+        return icon;
     }
 }

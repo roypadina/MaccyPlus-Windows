@@ -14,26 +14,28 @@ namespace MaccyPlus.App.Popup;
 
 internal sealed partial class PopupView : Border
 {
-    internal const string Bolt = "\uE945", Pane = "\uE8A0", Pin = "\uE718";
+    internal const string Bolt = "\uE945", Pin = "\uE718";
     internal const double RowHeight = 24;
-    private const double HeaderHeight = 32, FooterHeight = 150, DividerHeight = 12, StackHeight = 44;
+    private const double HeaderHeight = 32, FooterHeight = 152, DividerHeight = 12, StackHeight = 36;
+    private const double ScrollGutter = 12;
     private const string PinDrag = "MaccyPlus.HistoryPin";
     private readonly AppModel model;
     private readonly bool picture;
     private readonly Grid split = new();
-    private readonly Border gradient = new() { Height = 50, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+    private readonly Border gradient = new() { Height = 45, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
     private readonly Grid history = new();
     private readonly Border header = new() { ClipToBounds = true };
-    private readonly Border banner = new();
+    private readonly ScrollViewer banner;
     private readonly Grid body = new();
-    private readonly Border footer = new();
+    private readonly ScrollViewer footer;
+    private readonly Style scrollGutter;
     private readonly Border preview = new() { Visibility = Visibility.Collapsed };
     private readonly DispatcherTimer autoPreview = new(DispatcherPriority.Background);
     private readonly ClipList list;
     private readonly TextBlock empty = PD.Text("No matching clips", PDFont.Meta, PDColor.SecondaryInk);
     private readonly PDSearch search;
     private readonly TextBox query;
-    private readonly TextBlock name = PD.Text("Maccy", PDFont.BodyStrong, PDColor.SecondaryInk).Margin(14, 0, 10);
+    private readonly TextBlock name = PD.Text("Maccy", PDFont.Meta with { Weight = FontWeights.Medium }, PDColor.SecondaryInk).Margin(11, 0, 9);
     private readonly PDButton previewButton;
     private readonly Dictionary<Guid, (Button Button, TextBlock Title, TextBlock Key)> footerRows = [];
     private readonly Guid[] footerIds = Enumerable.Range(0, 6).Select(_ => Guid.NewGuid()).ToArray();
@@ -44,6 +46,7 @@ internal sealed partial class PopupView : Border
     private AppSettings Settings => model.Settings.Current;
     private int revision;
     private bool active, settingSelection, previewWanted, previewSuppressed;
+    private bool highContrast = PDLook.HighContrast;
     private Guid? previewFor;
     private string? recordingBanner;
     private bool settingsBroken;
@@ -59,6 +62,10 @@ internal sealed partial class PopupView : Border
     {
         this.model = model;
         this.picture = picture;
+        scrollGutter = ScrollStyle(ScrollGutter);
+        banner = Scroller();
+        footer = Scroller();
+
         BorderThickness = new Thickness(1);
         CornerRadius = new CornerRadius(PDRadius.Group);
         this.Color(BorderBrushProperty, PDColor.Stroke);
@@ -89,9 +96,11 @@ internal sealed partial class PopupView : Border
             glass.Margin = new Thickness(5, 0, 0, 0);
         var clear = search.Children.OfType<PDButton>().Single();
         clear.Width = clear.Height = 22;
-        previewButton = PDButton.OnlyIcon(Pane, "Show or hide preview", TogglePreview, size: 14);
+        clear.Content = PopupGlyph.ClearIcon();
+        name.Width = 39;
+        previewButton = ToolbarButton(PopupGlyph.SidebarIcon(), "Show or hide preview", TogglePreview);
         previewButton.Width = 28;
-        previewButton.Height = 24;
+        if (picture) PictureCaret();
         header.Child = PD.Fill(search, left: name, right: previewButton).Margin(4, 4, 8, 4);
         name.MouseLeftButtonDown += (_, e) =>
         {
@@ -118,7 +127,7 @@ internal sealed partial class PopupView : Border
         body.Children.Add(list);
         body.Children.Add(empty);
 
-        history.Children.Add(PD.Fill(body, top: PD.V(0, header, banner), bottom: footer).Margin(4, 0, 4, 4));
+        history.Children.Add(new HistoryPanel(header, banner, body, footer).Margin(4, 0, 4, 4));
         if (!picture) history.Children.Add(Grip(isPreview: false));
         autoPreview.Tick += (_, _) =>
         {
@@ -159,10 +168,19 @@ internal sealed partial class PopupView : Border
     private Entry? Lead => rows.FirstOrDefault(r => r.Id == state.Lead);
     private bool CanPreview => Lead is not null;
 
-    internal double NaturalHeight =>
-        6 + (HeaderVisible ? HeaderHeight : 0) + (banner.Child is null ? 0 : Math.Max(44, banner.ActualHeight)) +
-        (Settings.ShowFooter ? FooterHeight : 0) + Math.Max(48, rows.Sum(RowExtent));
-    internal double DesiredHeight => Math.Min(Settings.WindowSize.Height, NaturalHeight);
+    internal double NaturalHeight(double width)
+    {
+        var bannerHeight = 0d;
+        if (banner.Content is FrameworkElement message)
+        {
+            message.Measure(new Size(Math.Max(0, width - 10), double.PositiveInfinity));
+            bannerHeight = message.DesiredSize.Height;
+        }
+        return 6 + (HeaderVisible ? HeaderHeight : 0) + bannerHeight +
+            (Settings.ShowFooter ? FooterHeight : 0) + Math.Max(48, rows.Sum(RowExtent));
+    }
+
+    internal double DesiredHeight => Math.Min(Settings.WindowSize.Height, NaturalHeight(Settings.WindowSize.Width));
 
     internal void Begin(bool fromShortcut, ItemModifiers held)
     {
@@ -228,7 +246,7 @@ internal sealed partial class PopupView : Border
         empty.Text = state.Search.Length == 0 ? "No clips yet" : "No matching clips";
         UpdateHeader();
         UpdateBanner();
-        if (footer.Child is null) BuildFooter();
+        if (footer.Content is null) BuildFooter();
         footer.Visibility = Settings.ShowFooter ? Visibility.Visible : Visibility.Collapsed;
         PaintSelection(scroll: reset || first?.Id == state.Lead, refreshPreview: true);
         LayoutChanged?.Invoke();
@@ -256,7 +274,7 @@ internal sealed partial class PopupView : Border
         if (recordingBanner == model.NotRecording && settingsBroken == model.Settings.Broken) return;
         recordingBanner = model.NotRecording;
         settingsBroken = model.Settings.Broken;
-        banner.Child = recordingBanner is null ? null : new PDBanner(recordingBanner,
+        banner.Content = recordingBanner is null ? null : new PDBanner(recordingBanner,
             role: settingsBroken ? PDRole.Fix : PDRole.Waiting,
             action: new PDButton(settingsBroken ? "Settings…" : "Resume", () =>
             {
@@ -267,8 +285,14 @@ internal sealed partial class PopupView : Border
 
     private void ThemeChanged()
     {
-        this.Color(BorderBrushProperty, PDLook.HighContrast ? PDColor.Ink : PDColor.Stroke);
-        if (PDLook.HighContrast)
+        var changed = highContrast != PDLook.HighContrast;
+        highContrast = PDLook.HighContrast;
+        name.Opacity = highContrast ? 1 : .82;
+        query.BorderThickness = new Thickness(highContrast ? 1 : 0);
+        query.Color(Control.BorderBrushProperty, PDColor.ControlEdge);
+        this.Color(BorderBrushProperty, highContrast ? PDColor.Ink : PDColor.Stroke);
+        if (changed) Refresh();
+        if (highContrast)
         {
             gradient.Background = null;
             return;
@@ -292,7 +316,8 @@ internal sealed partial class PopupView : Border
         {
             var id = footerIds[i];
             var title = PD.Text(titles[i], PDFont.Meta);
-            var key = PD.Text(keys[i], PDFont.Caption, PDColor.SecondaryInk);
+            var key = PD.Text(KeyText(keys[i]), PDFont.Caption, PDColor.SecondaryInk);
+            key.TextAlignment = TextAlignment.Right;
             var button = LineButton(titles[i], title, key, () => InvokeFooter(id, PopupWindow.HeldModifiers));
             button.MouseMove += (_, _) =>
             {
@@ -301,18 +326,21 @@ internal sealed partial class PopupView : Border
             footerRows[id] = (button, title, key);
             lines.Children.Add(button);
         }
-        footer.Child = new GroupBox
+        footer.Content = new GroupBox
         {
             Content = lines,
             Template = new ControlTemplate(typeof(GroupBox)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) },
         }.Named("History commands");
     }
 
+    private static bool ShowsClearAll(ItemModifiers modifiers) =>
+        (modifiers & (ItemModifiers.Shift | ItemModifiers.Win)) == ItemModifiers.Shift;
+
     private void InvokeFooter(Guid id, ItemModifiers modifiers)
     {
         switch (Array.IndexOf(footerIds, id))
         {
-            case 0: Clear(modifiers.HasFlag(ItemModifiers.Shift)); break;
+            case 0: Clear(ShowsClearAll(modifiers)); break;
             case 1: model.ShowSettings(); break;
             case 2: DismissRequested?.Invoke(); model.Kit.UpdateEntry().Run?.Invoke(); break;
             case 3: DismissRequested?.Invoke(); model.Kit.Guide.ShowTour(); break;
@@ -346,7 +374,11 @@ internal sealed partial class PopupView : Border
         }
         list.PaintVisible();
         previewButton.IsEnabled = CanPreview;
-        if (Lead is { } current && scroll) list.ScrollIntoView(current);
+        if (scroll)
+        {
+            if (Lead is { } current) list.ScrollIntoView(current);
+            else if (state.Lead is { } id && footerRows.TryGetValue(id, out var row)) row.Button.BringIntoView();
+        }
         if (refreshPreview || previewFor != state.Lead)
         {
             RenderPreview();
@@ -545,6 +577,84 @@ internal sealed partial class PopupView : Border
     {
         search.Value = value;
         SearchChanged(value);
+    }
+
+    private Style ScrollStyle(double inset)
+    {
+        // Padding in the kit's template moves the presenter without moving its overlay scrollbar.
+        var style = new Style(typeof(ScrollViewer), (Style)FindResource(typeof(ScrollViewer)));
+        var gutter = new Trigger { Property = ScrollViewer.ComputedVerticalScrollBarVisibilityProperty, Value = Visibility.Visible };
+        gutter.Setters.Add(new Setter(PaddingProperty, new Thickness(0, 0, inset, 0)));
+        style.Triggers.Add(gutter);
+        return style;
+    }
+
+    private ScrollViewer Scroller() => new()
+    {
+        Style = scrollGutter, Focusable = false, ClipToBounds = true,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+    };
+
+    private static void Outline(Border box, string ink, bool show)
+    {
+        box.BorderThickness = new Thickness(show ? 1 : 0);
+        if (show) box.Color(BorderBrushProperty, ink);
+    }
+
+    private void PictureCaret()
+    {
+        var caret = new Border { Width = 1.5, Height = 15 }.Color(BackgroundProperty, PDColor.Accent);
+        search.Children.Add(new Canvas { IsHitTestVisible = false, Children = { caret } });
+        query.CaretBrush = Brushes.Transparent;
+        search.Loaded += (_, _) => FocusSearch();
+        search.LayoutUpdated += (_, _) =>
+        {
+            if (search.ActualHeight == 0) return;
+            var position = query.GetRectFromCharacterIndex(query.CaretIndex);
+            Canvas.SetLeft(caret, position.IsEmpty ? query.Padding.Left : position.X);
+            Canvas.SetTop(caret, position.IsEmpty ? (search.ActualHeight - caret.Height) / 2 : position.Y);
+        };
+    }
+
+    // At small heights the banner and commands can scroll. Keep room for a history row.
+    private sealed class HistoryPanel : Panel
+    {
+        private readonly FrameworkElement header, banner, body, footer;
+
+        internal HistoryPanel(FrameworkElement header, FrameworkElement banner, FrameworkElement body, FrameworkElement footer)
+        {
+            (this.header, this.banner, this.body, this.footer) = (header, banner, body, footer);
+            Children.Add(header);
+            Children.Add(banner);
+            Children.Add(body);
+            Children.Add(footer);
+        }
+
+        protected override Size MeasureOverride(Size room)
+        {
+            header.Measure(room);
+            var available = Math.Max(0, room.Height - header.DesiredSize.Height);
+            banner.Measure(new Size(room.Width, Math.Max(0, available - 2 * RowHeight)));
+            available = Math.Max(0, available - banner.DesiredSize.Height);
+            footer.Measure(new Size(room.Width, Math.Max(0, available - RowHeight)));
+            body.Measure(new Size(room.Width, Math.Max(0, available - footer.DesiredSize.Height)));
+            return new Size(InternalChildren.Cast<UIElement>().Max(child => child.DesiredSize.Width),
+                InternalChildren.Cast<UIElement>().Sum(child => child.DesiredSize.Height));
+        }
+
+        protected override Size ArrangeOverride(Size room)
+        {
+            var y = 0d;
+            var bodyHeight = Math.Max(0, room.Height - header.DesiredSize.Height - banner.DesiredSize.Height - footer.DesiredSize.Height);
+            foreach (UIElement child in InternalChildren)
+            {
+                var height = child == body ? bodyHeight : child.DesiredSize.Height;
+                child.Arrange(new Rect(0, y, room.Width, height));
+                y += height;
+            }
+            return room;
+        }
     }
 
     private sealed record Entry(Guid Id, ClipSearchResult? Result = null, PasteStack? Stack = null, string Shortcut = "", bool Separator = false)

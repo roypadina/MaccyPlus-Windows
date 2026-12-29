@@ -1,9 +1,12 @@
+using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using MaccyPlus.App.Platform;
 using MaccyPlus.Core;
 using PadinaDesign;
 
@@ -11,6 +14,7 @@ namespace MaccyPlus.App.Popup;
 
 internal sealed partial class PopupView
 {
+    private readonly ConditionalWeakTable<ClipContent, Task<string?>> imageText = new();
     private int previewRevision;
     private bool animatePreview;
     private Grid? confirmation;
@@ -42,29 +46,21 @@ internal sealed partial class PopupView
 
         var tools = PD.H(0);
         tools.HorizontalAlignment = HorizontalAlignment.Right;
-        var content = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Focusable = false,
-        }.Named("Clip preview");
-        var facts = PD.V(1);
+        var content = Scroller().Named("Clip preview");
+        var facts = PD.V(0);
         var actions = PD.V(0);
-        var details = new ScrollViewer
-        {
-            Content = PD.V(0, facts, actions),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        }.Named("Clip details and actions");
+        var details = Scroller().Named("Clip details and actions");
+        details.Content = PD.V(0, facts, actions);
         column.SizeChanged += (_, _) => details.MaxHeight = Math.Max(0, column.ActualHeight * .53);
         var footer = PD.Fill(details, top: PD.Hairline().Margin(0, 4, 0, 11));
-        column.Children.Add(PD.Fill(content, top: tools, bottom: footer).Margin(15, 3, 16, 15));
+        column.Children.Add(PD.Fill(content.Margin(0, 8, 0), top: tools, bottom: footer).Margin(15, 3, 16, 15));
         if (!picture) column.Children.Add(Grip(isPreview: true));
         preview.Child = column;
         if (preview.Visibility != Visibility.Visible) animatePreview = true;
 
         if (lead.Stack is { } stack)
         {
-            tools.Children.Add(PDButton.OnlyIcon(PDGlyph.Close, "End paste stack", model.EndStack));
+            tools.Children.Add(ToolbarButton(PDGlyph.Close, "End paste stack", model.EndStack));
             var queue = PD.V(4, PD.Text("Paste Stack", PDFont.BodyStrong).Heading(2));
             var toPaste = stack.Items;
             for (var index = 0; index < toPaste.Count; index++)
@@ -75,14 +71,39 @@ internal sealed partial class PopupView
         }
         if (lead.Clip is not { } clip) return;
 
-        var pinButton = PDButton.OnlyIcon(Pin, clip.IsPinned ? "Unpin clip" : "Pin clip", TogglePins);
         var selection = SelectedClips();
+        if (selection.Length == 1 && clip.Content(ClipFormat.Image) is { } imageContent)
+        {
+            string? recognized = null;
+            var scan = ToolbarButton(PopupGlyph.ScanIcon(), "Copy text from image", CopyRecognizedText);
+            scan.IsEnabled = false;
+            tools.Children.Add(scan);
+            if (!picture) _ = ReadImageText();
+
+            async Task ReadImageText()
+            {
+                recognized = await imageText.GetValue(imageContent, static image => Task.Run(async () =>
+                    image.Data() is { } png ? await ImageText.Recognize(png) : null));
+                if (IsCurrent()) scan.IsEnabled = !string.IsNullOrWhiteSpace(recognized);
+            }
+
+            async void CopyRecognizedText()
+            {
+                if (!IsCurrent() || string.IsNullOrWhiteSpace(recognized)) return;
+                var text = new Clip { Contents = [ClipContent.OfText(recognized)], KeepLocal = clip.KeepLocal };
+                try { await ((IHistoryCommands)model).Copy(text, CancellationToken.None); }
+                catch (ActionException) { /* The clipboard write reports its failure. */ }
+            }
+        }
+        var pinButton = clip.IsPinned
+            ? ToolbarButton(PopupGlyph.UnpinIcon(), "Unpin clip", TogglePins)
+            : ToolbarButton(Pin, "Pin clip", TogglePins);
         pinButton.IsEnabled = selection.All(c => c.IsPinned == clip.IsPinned);
-        var editButton = PDButton.OnlyIcon(PDGlyph.Edit, "Edit clip", () => model.EditItem(clip));
+        var editButton = ToolbarButton(PopupGlyph.EditIcon(), "Edit clip", () => model.EditItem(clip));
         editButton.IsEnabled = selection.Length == 1;
         tools.Children.Add(pinButton);
         tools.Children.Add(editButton);
-        tools.Children.Add(PDButton.OnlyIcon(PDGlyph.Delete, "Delete selected clips", DeleteSelection));
+        tools.Children.Add(ToolbarButton(PDGlyph.Delete, "Delete selected clips", DeleteSelection));
 
         var result = lead.Result!;
         if (clip.Label is { } label)
@@ -93,13 +114,45 @@ internal sealed partial class PopupView
             facts.Children.Add(Words(note, PDFont.Small, result.Ranges.Where(r => r.Field == SearchField.Note),
                 Settings.HighlightMatch, wrap: true).Margin(0, 0, 0, 4));
         if (AppName(clip) is { Length: > 0 } app)
-            facts.Children.Add(Fact("Application", app));
+        {
+            var value = Detail(app);
+            var icon = new Border { VerticalAlignment = VerticalAlignment.Center };
+            var line = PD.Fill(value, left: PD.H(4, Detail("Application:"), icon)).Named("Source application");
+            facts.Children.Add(line);
+            if (picture)
+            {
+                value.Text = PictureAppName(clip.SourceApp) ?? app;
+                icon.Child = SampleIcon(clip.SourceApp, 10).Margin(0, 0, 4);
+            }
+            else _ = LoadSource(clip.SourceApp, clip.SourcePath, value, icon);
+        }
         facts.Children.Add(Fact("First copy time", CopyTime(clip.FirstCopiedAt)));
         facts.Children.Add(Fact("Last copy time", CopyTime(clip.LastCopiedAt)));
         facts.Children.Add(Fact("Number of copies", clip.Copies.ToString(System.Globalization.CultureInfo.CurrentCulture)));
-        content.Content = PD.Said(Title(clip), PDFont.Meta, wrap: true);
+        content.Content = PreviewText(Title(clip));
         _ = LoadContent();
         _ = LoadActions();
+
+        async Task LoadSource(string? name, string? path, TextBlock value, Border icon)
+        {
+            try
+            {
+                var source = await Task.Run(() =>
+                {
+                    var installed = path is null && name is not null ? model.Apps.Resolve(name) : null;
+                    var file = path ?? installed?.Path;
+                    return (Name: file is not null ? model.Apps.DisplayName(file) : installed?.Name, Icon: model.Apps.Icon(file));
+                });
+                if (!IsCurrent()) return;
+                if (!string.IsNullOrWhiteSpace(source.Name)) value.Text = source.Name;
+                if (source.Icon is not null)
+                    icon.Child = new Image { Source = source.Icon, Width = 10, Height = 10 }.Smooth().Margin(0, 0, 4);
+            }
+            catch (Exception e) when (e is not (OutOfMemoryException or StackOverflowException))
+            {
+                // A missing or inaccessible executable leaves the process name in place.
+            }
+        }
 
         async Task LoadContent()
         {
@@ -109,17 +162,19 @@ internal sealed partial class PopupView
                 if (!IsCurrent()) return;
                 if (bitmap is not null)
                 {
-                    content.Content = new Image
+                    var image = new Image
                     {
                         Source = bitmap.Source, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
                         HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top
                     }.Smooth().Named("Clipboard image");
+                    image.SizeChanged += (_, args) => image.Clip = new RectangleGeometry(new Rect(args.NewSize), 4, 4);
+                    content.Content = image;
                     var index = Math.Max(0, facts.Children.Count - 3);
                     facts.Children.Insert(index, Fact("Dimensions", $"{bitmap.Width}×{bitmap.Height}"));
                     facts.Children.Insert(index + 1, Fact("Size", $"{Math.Max(1, png.Length / 1024)} KB"));
                     return;
                 }
-                content.Content = PD.Text("The stored image is unavailable.", PDFont.Meta, PDColor.SecondaryInk, wrap: true);
+                content.Content = PreviewText("The stored image is unavailable.").Color(TextBlock.ForegroundProperty, PDColor.SecondaryInk);
                 return;
             }
 
@@ -129,7 +184,7 @@ internal sealed partial class PopupView
             if (!IsCurrent()) return;
             var length = Math.Min(text.Length, 10_000);
             if (length > 0 && length < text.Length && char.IsHighSurrogate(text[length - 1])) length--;
-            content.Content = PD.Said(length == text.Length ? text : text[..length] + "…", PDFont.Meta, wrap: true);
+            content.Content = PreviewText(length == text.Length ? text : text[..length] + "…");
         }
 
         async Task LoadActions()
@@ -145,8 +200,9 @@ internal sealed partial class PopupView
                 var action = matching[i];
                 var name = ActionName(action, i);
                 var button = LineButton(name,
-                    PD.Fill(PD.Text(name, PDFont.Meta), left: PD.Icon(Bolt, 12, PDColor.Accent).Margin(0, 0, 6)),
-                    PD.Text(ActionKey(i), PDFont.Small, PDColor.SecondaryInk), () => model.Run(action, clip), 21);
+                    PD.Fill(PD.Text(name, PDFont.Meta, wrap: true), left: PD.Icon(Bolt, 12, PDColor.Accent).Margin(0, 0, 6)),
+                    PD.Text(ActionKey(i), PDFont.Small, PDColor.SecondaryInk), () => model.Run(action, clip), double.NaN, inset: false);
+                button.MinHeight = 21;
                 actions.Children.Add(button);
             }
         }
@@ -154,9 +210,54 @@ internal sealed partial class PopupView
         bool IsCurrent() => active && version == previewRevision;
     }
 
-    private static TextBlock Fact(string name, string value) => PD.Said($"{name}: {value}", PDFont.Small, PDColor.SecondaryInk, wrap: true);
+    private static PDButton ToolbarButton(string glyph, string name, Action click)
+    {
+        var button = PDButton.OnlyIcon(glyph, name, click, size: 14);
+        button.Width = button.Height = 24;
+        return button;
+    }
 
-    private static string CopyTime(DateTimeOffset time) => time == default ? "Unknown" : time.ToLocalTime().ToString("g");
+    private static PDButton ToolbarButton(FrameworkElement glyph, string name, Action click)
+    {
+        var button = ToolbarButton("", name, click);
+        button.Content = glyph;
+        return button;
+    }
+
+    private static TextBlock PreviewText(string text)
+    {
+        var words = PD.Said(text, PDFont.Meta, wrap: true);
+        words.VerticalAlignment = VerticalAlignment.Top;
+        return words;
+    }
+
+    private static TextBlock Detail(string text)
+    {
+        var words = PD.Said(text, PDFont.Small, PDColor.SecondaryInk, wrap: true);
+        words.LineHeight = 15;
+        words.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        return words;
+    }
+
+    private static TextBlock Fact(string name, string value) => Detail($"{name}: {value}");
+
+    private static string CopyTime(DateTimeOffset time)
+    {
+        if (time == default) return "Unknown";
+        var local = time.ToLocalTime();
+        return $"{local.ToString("D", CultureInfo.CurrentCulture)} {local.ToString("t", CultureInfo.CurrentCulture)}";
+    }
+
+    private static string? PictureAppName(string? app) => app?.ToLowerInvariant() switch
+    {
+        "msedge.exe" => "Microsoft Edge",
+        "windowsterminal.exe" => "Windows Terminal",
+        "outlook.exe" => "Outlook",
+        "mspaint.exe" => "Paint",
+        "ms-teams.exe" => "Microsoft Teams",
+        "notepad.exe" => "Notepad",
+        _ => null,
+    };
 
     private void SlidePreview(bool fromLeft)
     {
