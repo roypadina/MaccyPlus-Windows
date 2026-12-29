@@ -12,9 +12,14 @@ public sealed class SettingsBridge(string folder, ILog log)
         if (settings.Broken) throw new ActionException("MaccyPlus can't read its settings. Open Settings in the app to repair them.");
         PluginSettings state;
         using (plugins.Lock()) state = plugins.ReadSettings();
-        using var manager = new PluginManager(new(), plugins, (_, _) => false);
+        var registry = new ProviderRegistry();
+        using var manager = new PluginManager(registry, plugins, (_, _) => false);
         manager.Reload();
-        return Settings(state) with { PluginProviders = [.. manager.Packages.SelectMany(package => package.Providers)] };
+        return Settings(state) with
+        {
+            PluginProviders = [.. registry.Conditions.Select(provider => provider.Descriptor),
+                .. registry.Actions.Select(provider => provider.Descriptor)],
+        };
     }
 
     public void Update(Func<CommandSettings, CommandSettings> edit)
@@ -37,6 +42,7 @@ public sealed class SettingsBridge(string folder, ILog log)
 
     private CommandSettings Settings(PluginSettings state) => new()
     {
-        TerminalApps = settings.Current.TerminalApps, Disabled = [.. state.Disabled], LocalFolders = state.LocalFolders, Marketplaces = state.Marketplaces,
+        TerminalApps = settings.Current.TerminalApps, Disabled = [.. state.Disabled], LocalFolders = state.LocalFolders,
+        Marketplaces = plugins.Addresses(state).Select(url => url.AbsoluteUri).ToArray(),
     };
 }
