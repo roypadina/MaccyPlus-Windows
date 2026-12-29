@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using System.Text.Json.Nodes;
 
 namespace MaccyPlus.Core;
@@ -14,7 +13,7 @@ public interface IHistoryCommands
     void Pin(Clip clip, bool pinned);
     void Top(Clip clip);
     Task Copy(Clip clip, CancellationToken stop);
-    void Delete(Clip clip);
+    bool Delete(Clip clip);
 }
 
 public sealed class HistoryEndpoint(IHistoryCommands history)
@@ -46,7 +45,7 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
                     .Where(row => !pinned || row.clip.IsPinned)
                     .Where(row => filter is null || Contains(row.clip.Label, filter))
                     .Where(row => query is null || Contains(row.clip.Label, query) ||
-                        Contains(row.clip.Note, query) || Contains(Text(row.clip), query))
+                        Contains(row.clip.Note, query) || Contains(history.Text(row.clip), query))
                     .Take(limit);
                 return new JsonArray(rows.Select(row => Encode(row.clip, row.index, full)).ToArray<JsonNode?>());
 
@@ -85,7 +84,7 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
                     case "top": history.Top(item); break;
                     case "copy": await history.Copy(item, stop); break;
                     case "delete":
-                        history.Delete(item);
+                        if (!history.Delete(item)) throw new ActionException("The history clip could not be deleted.");
                         return new JsonObject { ["deleted"] = id };
                 }
                 return EncodeCurrent(item, full || cmd == "get");
@@ -109,7 +108,7 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
 
     private JsonObject Encode(Clip clip, int index, bool full)
     {
-        var text = Text(clip);
+        var text = full ? history.Text(clip) : ClipText.Preview(clip.Contents, clip.Title).Text;
         return new()
         {
             ["id"] = FormatId(clip.Id),
@@ -125,15 +124,6 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
             ["firstCopiedAt"] = clip.FirstCopiedAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
             ["lastCopiedAt"] = clip.LastCopiedAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
         };
-    }
-
-    private string Text(Clip clip)
-    {
-        // The clipboard preview has a size limit. History get returns the whole plain-text value.
-        if (clip.Content(ClipFormat.Files) is null)
-            foreach (var content in clip.Contents.Where(content => content.Format == ClipFormat.Text))
-                if (content.Data() is { Length: > 0 } bytes) return Encoding.UTF8.GetString(bytes);
-        return history.Text(clip);
     }
 
     private static string FormatId(Guid id) => id.ToString("D").ToUpperInvariant();

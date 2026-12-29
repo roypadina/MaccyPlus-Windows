@@ -7,6 +7,7 @@ namespace MaccyPlus.Core;
 public sealed class SettingsStore
 {
     private static readonly TimeSpan LockWait = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan ReadWait = TimeSpan.FromMilliseconds(75);
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -44,20 +45,21 @@ public sealed class SettingsStore
         lock (gate)
         {
             var previous = snapshot;
+            var read = false;
             try
             {
                 Directory.CreateDirectory(folder);
-                using var fileLock = FileLock.Take(path + ".lock", LockWait);
-                var (document, fromDisk, broken) = Read();
+                using var fileLock = FileLock.Take(path + ".lock", update is null && !repair ? ReadWait : LockWait);
+                var (document, fromDisk, broken, primary) = Read();
                 snapshot = new(fromDisk, broken);
+                read = true;
                 if (repair || update is not null && !broken)
                 {
                     var settings = (update?.Invoke(fromDisk) ?? fromDisk).Normalize();
                     var fields = JsonSerializer.SerializeToNode(settings, Json)!.AsObject();
                     var bytes = JsonSerializer.SerializeToUtf8Bytes(Merge(document, fields), Json);
-                    var backup = ReadFile(path).Document;
-                    if (backup is not null)
-                        AtomicFile.Write(path + ".bak", JsonSerializer.SerializeToUtf8Bytes(backup, Json));
+                    if (primary)
+                        AtomicFile.Write(path + ".bak", JsonSerializer.SerializeToUtf8Bytes(document, Json));
                     else if (document is null)
                         AtomicFile.Write(path + ".bak", bytes);
                     AtomicFile.Write(path, bytes);
@@ -68,7 +70,7 @@ public sealed class SettingsStore
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
             {
                 log.Error($"Settings operation failed ({ex.GetType().Name}).");
-                if (update is null && !repair) snapshot = new(new(), true);
+                if (!read) snapshot = previous with { Broken = true };
                 success = false;
             }
             changed = previous.Broken != snapshot.Broken ||
@@ -79,19 +81,19 @@ public sealed class SettingsStore
         return success;
     }
 
-    private (JsonObject? Document, AppSettings Settings, bool Broken) Read()
+    private (JsonObject? Document, AppSettings Settings, bool Broken, bool Primary) Read()
     {
         var main = ReadFile(path);
-        if (main.Document is not null) return (main.Document, main.Settings!, false);
+        if (main.Document is not null) return (main.Document, main.Settings!, false, true);
+        var backup = ReadFile(path + ".bak");
         if (main.Exists)
         {
             ArchiveInvalid();
-            log.Error("Settings file is unreadable.");
+            log.Error("Settings file contains invalid data.");
         }
-        var backup = ReadFile(path + ".bak");
-        if (backup.Document is not null) return (backup.Document, backup.Settings!, false);
+        if (backup.Document is not null) return (backup.Document, backup.Settings!, false, false);
         var broken = main.Exists || backup.Exists || File.Exists(path + ".invalid");
-        return (null, new(), broken);
+        return (null, new(), broken, false);
     }
 
     private void ArchiveInvalid()
@@ -107,19 +109,26 @@ public sealed class SettingsStore
 
     private static (bool Exists, JsonObject? Document, AppSettings? Settings) ReadFile(string file)
     {
-        try
+        for (var attempt = 0; ; attempt++)
         {
-            var document = JsonNode.Parse(File.ReadAllBytes(file)) as JsonObject ?? throw new JsonException();
-            var settings = document.Deserialize<AppSettings>(Json) ?? throw new JsonException();
-            return (true, document, settings.Normalize());
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return (false, null, null);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
-        {
-            return (true, null, null);
+            try
+            {
+                var document = JsonNode.Parse(File.ReadAllBytes(file)) as JsonObject ?? throw new JsonException();
+                var settings = document.Deserialize<AppSettings>(Json) ?? throw new JsonException();
+                return (true, document, settings.Normalize());
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                return (false, null, null);
+            }
+            catch (Exception ex) when (ex is JsonException or ArgumentException)
+            {
+                return (true, null, null);
+            }
+            catch (Exception ex) when (attempt < 2 && ex is (IOException or UnauthorizedAccessException))
+            {
+                Thread.Sleep(25);
+            }
         }
     }
 

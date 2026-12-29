@@ -56,10 +56,25 @@ internal static class Program
         if (instance is null) return options.Action == StartAction.Cleanup ? 1 : 0;
         own.SetResult(instance);
         if (options.Action == StartAction.Quit) return 0;
+
+        Directory.CreateDirectory(FileLog.DataDirectory);
+        using var dataLock = ClaimDataFolder(options);
+        if (dataLock is null) return 1;
         if (options.Action == StartAction.Cleanup) return Cleanup.Run(log);
 
         if (!toastStart) notices.Listen(() => ui.BeginInvoke(() => starts.Post(open)));
         return RunOwner(instance, options, starts, log, notices);
+    }
+
+    private static FileLock? ClaimDataFolder(StartOptions options)
+    {
+        try { return FileLock.Take(Path.Combine(FileLog.DataDirectory, "instance.lock"), TimeSpan.Zero); }
+        catch (IOException e) when ((e.HResult & 0xffff) is 32 or 33)
+        {
+            if (options.Action != StartAction.Cleanup && options.UpdatedFrom is null && options.UpdateFailed is null)
+                MessageBox.Show("MaccyPlus is already open in another Windows session of this user.", AppName);
+            return null;
+        }
     }
 
     private static int RunOwner(SingleInstance instance, StartOptions options, StartupQueue starts, ILog log, Notices notices)

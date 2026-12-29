@@ -116,6 +116,83 @@ public sealed class HistoryTests : IDisposable
         Assert.Empty(Store().Load());
     }
 
+    [Fact]
+    public void FailedReplacementCannotEvictACommittedClip()
+    {
+        var store = Store();
+        var settings = Settings();
+        settings.Update(s => s with { Size = 1 });
+        using var history = new History(store, settings, clock, log);
+        var committed = history.Add([ClipContent.OfText("committed")]);
+        store.BeforeStep = step => { if (step == "clip") throw new IOException(); };
+        clock.Advance();
+        history.Add([ClipContent.OfText("temporary")]);
+        settings.Update(s => s with { ShowSearch = false });
+
+        Assert.Contains(committed, history.Items);
+        Assert.Equal(committed.Id, Assert.Single(Store().Load()).Id);
+
+        store.BeforeStep = null;
+        var replacement = history.Add([ClipContent.OfText("replacement")]);
+        Assert.Equal(replacement.Id, Assert.Single(Store().Load()).Id);
+        Assert.DoesNotContain(committed, history.Items);
+    }
+
+    [Fact]
+    public void FailedDeleteKeepsTheClipAndOnlyNotifiesOnce()
+    {
+        var store = Store();
+        using var history = new History(store, Settings(), clock, log);
+        var a = history.Add([ClipContent.OfText("protected")]);
+        var b = history.Add([ClipContent.OfText("removable")]);
+        var file = Assert.Single(Directory.GetFiles(Path.Combine(folder, "history"), $"{a.Id:N}.clip"));
+        File.Move(file, file + ".held");
+        Directory.CreateDirectory(file);
+        var notices = 0;
+        store.DeleteFailed += () => notices++;
+
+        Assert.False(history.Delete([a.Id, b.Id]));
+        Assert.Same(a, Assert.Single(history.Items));
+        Assert.False(history.Delete(a.Id));
+        Assert.Equal(1, notices);
+
+        Directory.Delete(file);
+        File.Move(file + ".held", file);
+        Assert.True(history.Delete(a.Id));
+        Assert.Empty(Store().Load());
+    }
+
+    [Fact]
+    public void ClipUpdateCommitsOneChangeAndReplacesOnlyEditableFields()
+    {
+        var store = Store();
+        using var history = new History(store, Settings(), clock, log);
+        var first = history.Add([ClipContent.OfText("older pin")]);
+        history.SetPin(first.Id, "b");
+        var clip = history.Add([ClipContent.OfText("original"), new(ClipFormat.Rtf, [1]), new(ClipFormat.Html, [2])],
+            "example.exe", @"C:\demo\example.exe", keepLocal: true);
+        history.SetPin(clip.Id, "c");
+        clock.Advance();
+        history.Add([ClipContent.OfText("original")]);
+        var identity = (clip.Id, clip.SourceApp, clip.SourcePath, clip.FirstCopiedAt, clip.LastCopiedAt, clip.Copies, clip.PinOrder, clip.KeepLocal);
+        var events = 0;
+        history.Changed += () => events++;
+
+        Assert.True(history.UpdateClip(clip.Id, "Alias", " Label ", " Note ", "d", "new\ncontent"));
+        Assert.Equal(1, events);
+        Assert.Equal(identity, (clip.Id, clip.SourceApp, clip.SourcePath, clip.FirstCopiedAt, clip.LastCopiedAt, clip.Copies, clip.PinOrder, clip.KeepLocal));
+        var restored = Store().Load().Single(c => c.Id == clip.Id);
+        Assert.Equal(("Alias", "Label", "Note", "d"), (restored.Title, restored.Label, restored.Note, restored.Pin));
+        Assert.Equal(ClipFormat.Text, Assert.Single(restored.Contents).Format);
+        Assert.Equal("new\ncontent", ClipText.PlainText(restored));
+
+        store.BeforeStep = step => { if (step == "clip") throw new IOException(); };
+        Assert.False(history.UpdateClip(clip.Id, "Unsaved", null, null, "e", "unsaved"));
+        Assert.Equal("Alias", clip.Title);
+        Assert.Equal("new\ncontent", ClipText.PlainText(clip));
+        Assert.Equal(1, events);
+    }
+
     public void Dispose() => Directory.Delete(folder, true);
 }
 

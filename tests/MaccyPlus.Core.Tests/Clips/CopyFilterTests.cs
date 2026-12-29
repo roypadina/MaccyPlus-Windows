@@ -50,4 +50,30 @@ public sealed class CopyFilterTests
         var text = ClipContent.OfText(new string('a', 60_000) + "!");
         Assert.Equal(CopyIgnoreReason.Format, CopyFilter.Contents([text], settings).Reason);
     }
+    [Theory]
+    [InlineData(ClipFormat.Html)]
+    [InlineData(ClipFormat.Rtf)]
+    public void RichTextCannotHideAnIgnoreMatchBeyondThePreview(ClipFormat format)
+    {
+        var words = new string('a', 2 * 1024 * 1024) + "IGNORE-ME";
+        var source = format == ClipFormat.Html ? "<p>" + words + "</p>" : "{\\rtf1 " + words + "}";
+        var settings = new AppSettings { IgnoreRegexp = ["IGNORE-ME"] };
+        var result = CopyFilter.Contents([new(format, System.Text.Encoding.UTF8.GetBytes(source))], settings);
+        Assert.Equal(CopyIgnoreReason.Format, result.Reason);
+        Assert.Empty(result.Contents);
+    }
+
+    [Fact]
+    public void IncompleteClipboardHtmlFailsClosedEvenWithPlainTextPresent()
+    {
+        const string header = "Version:1.0\r\nStartFragment:{0:D10}\r\nEndFragment:{1:D10}\r\n";
+        var start = string.Format(System.Globalization.CultureInfo.InvariantCulture, header, 0, 0).Length;
+        var html = string.Format(System.Globalization.CultureInfo.InvariantCulture, header, start, start + 100) + "<p>sample</p>";
+        var settings = new AppSettings { IgnoreRegexp = ["ignore-pattern"] };
+        var result = CopyFilter.Contents([ClipContent.OfText("sample"), new(ClipFormat.Html, System.Text.Encoding.UTF8.GetBytes(html))], settings);
+
+        Assert.Equal(CopyIgnoreReason.Format, result.Reason);
+        Assert.Empty(result.Contents);
+    }
+
 }

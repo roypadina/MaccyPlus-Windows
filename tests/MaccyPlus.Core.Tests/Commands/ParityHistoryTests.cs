@@ -97,6 +97,17 @@ public sealed class ParityHistoryTests
         Same(wanted, result.Output);
     }
 
+    [Fact]
+    public async Task DeleteReportsFailureWhenTheClipRemains()
+    {
+        var history = new TestHistory { RefuseDelete = true };
+        var clip = history.Add("invented", null, null);
+        var error = await Assert.ThrowsAsync<ActionException>(() => new HistoryEndpoint(history)
+            .Handle(new JsonObject { ["cmd"] = "delete", ["id"] = Id }));
+        Assert.Contains("could not be deleted", error.Message, StringComparison.Ordinal);
+        Assert.Same(clip, Assert.Single(history.All));
+    }
+
     [Theory]
     [InlineData("list", "--pinned")]
     [InlineData("list", "--limit", "-1")]
@@ -269,6 +280,7 @@ public sealed class ParityHistoryTests
         private readonly List<Clip> clips = [];
         public IReadOnlyList<Clip> All => clips;
         public Clip? Copied { get; private set; }
+        public bool RefuseDelete { get; init; }
 
         public string Text(Clip clip) => ClipText.PlainText(clip);
 
@@ -296,6 +308,6 @@ public sealed class ParityHistoryTests
             clips.Insert(0, clip);
         }
         public Task Copy(Clip clip, CancellationToken stop) { Copied = clip; return Task.CompletedTask; }
-        public void Delete(Clip clip) => clips.Remove(clip);
+        public bool Delete(Clip clip) => !RefuseDelete && clips.Remove(clip);
     }
 }

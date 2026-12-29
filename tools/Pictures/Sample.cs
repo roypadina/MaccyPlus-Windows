@@ -12,13 +12,19 @@ namespace Pictures;
 /// </summary>
 internal sealed class Sample : IDisposable
 {
-    public Sample(bool clips = true, bool rules = true)
+    public Sample(bool clips = true, bool rules = true, Func<uint, Task<bool>>? paste = null)
     {
         Folder = Directory.CreateTempSubdirectory("maccyplus-sample").FullName;
-        Model = new(new(Folder, Clipboard, Clipboard.IsOwn, Shell, Notices, new PlainProtector(), new QuietLog()) { Preview = true, Time = Time },
+        Model = new(new(Folder, Clipboard, Clipboard.IsOwn, Shell, Notices, new PlainProtector(), new QuietLog())
+        {
+            Preview = true, Time = Time, Paste = (_, sequence) => paste?.Invoke(sequence) ?? Task.FromResult(false)
+        },
             new KitApp { Name = "MaccyPlus", Slug = KitParts.Slug, Repo = new(KitParts.Repository), Version = "2.14.0", DataFolder = Folder });
         if (rules) AddRules();
         if (clips) AddClips();
+        // Picture mode renders synchronously, so warm the worker's results before drawing.
+        WarmActions();
+        Model.Settings.Changed += WarmActions;
     }
 
     public string Folder { get; }
@@ -32,8 +38,11 @@ internal sealed class Sample : IDisposable
     {
         var clip = Model.History.Add([ClipContent.OfText(text)], app);
         if (label is not null || note is not null) Model.History.SetLabelAndNote(clip.Id, label, note);
+        Model.Actions(clip).GetAwaiter().GetResult();
         return clip;
     }
+
+    private void WarmActions() => Task.WhenAll(Model.History.Items.Select(Model.Actions)).GetAwaiter().GetResult();
 
     private void AddRules() => Model.Rules.Update(list =>
     {
@@ -87,6 +96,7 @@ internal sealed class Sample : IDisposable
 
     public void Dispose()
     {
+        Model.Settings.Changed -= WarmActions;
         Model.Dispose();
         Directory.Delete(Folder, recursive: true);
     }
@@ -137,13 +147,16 @@ internal sealed class SampleClipboard : IClipboardPort
     public Task<IReadOnlyList<ClipContent>?> Read(ClipboardMarks from, IReadOnlySet<ClipFormat> wanted) =>
         Task.FromResult<IReadOnlyList<ClipContent>?>(Busy || from.Sequence != Sequence ? null : [.. Contents.Where(c => wanted.Contains(c.Format))]);
 
-    public Task<bool> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null)
+    public Task<uint?> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null,
+        CancellationToken stop = default)
     {
-        if (Busy || onlyIf is { } expected && expected != Sequence) return Task.FromResult(false);
+        if (stop.IsCancellationRequested || Busy || onlyIf is { } expected && expected != Sequence)
+            return Task.FromResult<uint?>(null);
         Contents = contents;
-        marks = Marked(Sequence + 1, own) with { CanUploadToCloud = keepLocal ? false : null };
+        var committed = Sequence + 1;
+        marks = Marked(committed, own) with { CanUploadToCloud = keepLocal ? false : null };
         Changed?.Invoke();
-        return Task.FromResult(true);
+        return Task.FromResult<uint?>(committed);
     }
 
     public Task Clear()

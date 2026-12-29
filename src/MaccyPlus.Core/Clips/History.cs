@@ -26,6 +26,7 @@ public sealed class History : IDisposable
     }
 
     public event Action? Changed;
+    internal event Action? Clearing;
 
     public IReadOnlyList<Clip> Items => settings.Current.PinTo == PinTo.Top
         ? [.. Pinned(), .. Unpinned()]
@@ -48,6 +49,7 @@ public sealed class History : IDisposable
         bool keepLocal = false, OwnWrite own = OwnWrite.None)
     {
         var now = time.GetUtcNow();
+        bool committed;
         var clip = Pinned().Concat(Unpinned()).FirstOrDefault(existing => contents.Count > 0 &&
             contents.All(content => existing.Contents.Any(old => old.Format == content.Format && old.Hash == content.Hash)));
         if (clip is not null)
@@ -63,7 +65,7 @@ public sealed class History : IDisposable
             }
             items.Remove(clip);
             items.Add(clip);
-            store.SaveMetadata(clip);
+            committed = store.SaveMetadata(clip);
         }
         else
         {
@@ -75,9 +77,9 @@ public sealed class History : IDisposable
                 Title = ClipText.Title(contents, settings.Current.ShowSpecialSymbols)
             };
             items.Add(clip);
-            store.Save(clip);
+            committed = store.Save(clip);
         }
-        Limit(clip.Id);
+        Limit(clip.Id, committed);
         Changed?.Invoke();
         return clip;
     }
@@ -130,14 +132,22 @@ public sealed class History : IDisposable
 
     public bool Delete(IEnumerable<Guid> ids)
     {
-        if (!Remove(ids.ToHashSet())) return false;
-        Changed?.Invoke();
-        return true;
+        var requested = ids.ToHashSet();
+        var present = items.Where(clip => requested.Contains(clip.Id)).Select(clip => clip.Id).ToHashSet();
+        var removed = Remove(present);
+        if (removed > 0) Changed?.Invoke();
+        return removed > 0 && removed == present.Count;
     }
 
-    public void Clear() => Delete(items.Where(clip => !clip.IsPinned).Select(clip => clip.Id));
+    public void Clear()
+    {
+        Clearing?.Invoke();
+        Delete(items.Where(clip => !clip.IsPinned).Select(clip => clip.Id));
+    }
+
     public void ClearAll()
     {
+        Clearing?.Invoke();
         Delete(items.Select(clip => clip.Id));
         store.DeleteDamaged();
     }
@@ -152,7 +162,7 @@ public sealed class History : IDisposable
 
     public bool SetTitle(Guid id, string title) => Edit(id, clip =>
     {
-        clip.Title = ClipText.Shorten(title, 1000).Replace("\uFFFC", "", StringComparison.Ordinal);
+        clip.Title = CleanTitle(title);
         return true;
     });
 
@@ -165,18 +175,50 @@ public sealed class History : IDisposable
 
     public bool SetLabelAndNote(Guid id, string? label, string? note)
     {
-        label = label?.Trim();
-        note = note?.Trim();
-        if (label is not null && (label.AsSpan().IndexOfAny("\r\n\v\f\u0085\u2028\u2029") >= 0 ||
-                                  new StringInfo(label).LengthInTextElements > 60))
-            return false;
+        label = OptionalText(label);
+        if (!ValidLabel(label)) return false;
         return Edit(id, clip =>
         {
-            clip.Label = string.IsNullOrEmpty(label) ? null : label;
-            clip.Note = string.IsNullOrEmpty(note) ? null : note;
+            clip.Label = label;
+            clip.Note = OptionalText(note);
             return true;
         });
     }
+
+    public bool UpdateClip(Guid id, string title, string? label, string? note, string? pin, string? replacementText)
+    {
+        var clip = Find(id);
+        label = OptionalText(label);
+        pin = pin?.ToLowerInvariant();
+        if (clip is null || !ValidLabel(label) || pin != clip.Pin && pin is { Length: > 0 } && !AvailablePins.Contains(pin))
+            return false;
+        if (replacementText is not null && clip.Contents.Any(c => c.Format is ClipFormat.Image or ClipFormat.Files))
+            return false;
+
+        var updated = new Clip
+        {
+            Id = clip.Id, Title = CleanTitle(title), Label = label, Note = OptionalText(note), Pin = pin,
+            SourceApp = clip.SourceApp, SourcePath = clip.SourcePath, KeepLocal = clip.KeepLocal,
+            FirstCopiedAt = clip.FirstCopiedAt, LastCopiedAt = clip.LastCopiedAt, Copies = clip.Copies, PinOrder = clip.PinOrder,
+            Contents = replacementText is null ? clip.Contents : Array.AsReadOnly(new[] { ClipContent.OfText(replacementText) })
+        };
+        if (updated.Title == clip.Title && updated.Label == clip.Label && updated.Note == clip.Note && updated.Pin == clip.Pin &&
+            replacementText is null) return true;
+        var saved = replacementText is null ? store.SaveMetadata(updated) : store.Save(updated);
+        if (!saved && store.IsSaved(id)) return false;
+
+        (clip.Title, clip.Label, clip.Note, clip.Pin, clip.Contents) =
+            (updated.Title, updated.Label, updated.Note, updated.Pin, updated.Contents);
+        Changed?.Invoke();
+        return true;
+    }
+
+    private static string CleanTitle(string title) => ClipText.Shorten(title, 1000).Replace("\uFFFC", "", StringComparison.Ordinal);
+
+    private static string? OptionalText(string? text) => text?.Trim() is { Length: > 0 } trimmed ? trimmed : null;
+
+    private static bool ValidLabel(string? label) => label is null ||
+        (label.AsSpan().IndexOfAny("\r\n\v\f\u0085\u2028\u2029") < 0 && new StringInfo(label).LengthInTextElements <= 60);
 
     private bool Edit(Guid id, Func<Clip, bool> edit)
     {
@@ -187,13 +229,11 @@ public sealed class History : IDisposable
         return true;
     }
 
-    private bool Remove(HashSet<Guid> ids)
+    private int Remove(HashSet<Guid> ids)
     {
-        var removed = items.Where(clip => ids.Contains(clip.Id)).Select(clip => clip.Id).ToArray();
-        if (removed.Length == 0) return false;
-        items.RemoveAll(clip => ids.Contains(clip.Id));
-        store.Delete(removed);
-        return true;
+        if (ids.Count == 0) return 0;
+        var deleted = store.Delete(ids);
+        return items.RemoveAll(clip => deleted.Contains(clip.Id));
     }
 
     private IEnumerable<Clip> Pinned() => items.Where(clip => clip.IsPinned).OrderBy(clip => clip.PinOrder);
@@ -209,14 +249,20 @@ public sealed class History : IDisposable
         };
     }
 
-    private void Limit(Guid? preserve = null)
+    private void Limit(Guid? preserve = null, bool committed = true)
     {
         if (store.Unavailable || settings.Broken) return;
-        var unpinned = Unpinned().ToList();
-        var excess = unpinned.Count - settings.Current.Size;
-        if (excess > 0)
-            Remove(unpinned.AsEnumerable().Reverse().Where(clip => clip.Id != preserve).Take(excess)
-                .Select(clip => clip.Id).ToHashSet());
+        var size = settings.Current.Size;
+        var unpinned = Unpinned().Reverse().Select(clip => clip.Id).ToArray();
+        if (unpinned.Length <= size) return;
+        // A temporary clip may occupy an extra slot while the last committed history is protected.
+        var byStorage = unpinned.ToLookup(store.IsSaved);
+        var saved = byStorage[true];
+        var temporary = byStorage[false];
+        var removeSaved = saved.Where(id => id != preserve).Take(committed ? saved.Count() - size : 0);
+        var room = Math.Max(temporary.Contains(preserve.GetValueOrDefault()) ? 1 : 0, size - saved.Count());
+        var removeTemporary = temporary.Where(id => id != preserve).Take(temporary.Count() - room);
+        Remove(removeSaved.Concat(removeTemporary).ToHashSet());
     }
 
     private void SavePinOrder(IReadOnlyList<Clip> pins)

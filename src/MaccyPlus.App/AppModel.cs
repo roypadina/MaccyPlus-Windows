@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Principal;
 using System.Windows;
+using System.Windows.Threading;
 using MaccyPlus.App.Platform;
 using MaccyPlus.App.Popup;
 using MaccyPlus.App.Settings;
@@ -20,16 +21,22 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
 {
     private const string OwnProgram = "MaccyPlus.exe";
     private readonly AppServices services;
+    private readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
     private readonly HotKeys? hotKeys;
     private readonly PasteWatch? pasteWatch;
     private readonly CancellationTokenSource quit = new();
     private readonly HttpClient http = NtfyProvider.CreateHttpClient();
-    private readonly Dictionary<Guid, Task<IReadOnlyList<ActionEngine.ResolvedAction>>> resolved = [];
+    private sealed record ActionMatch(IReadOnlyList<ClipContent> Contents, string? SourceApp,
+        Task<IReadOnlyList<ActionEngine.ResolvedAction>> Actions);
+    private readonly Dictionary<Guid, ActionMatch> resolved = [];
     private readonly HashSet<Task> running = [];
     private PDTray? tray;
     private PopupWindow? popup;
     private PasteTarget target;
     private Action? stopTaking;
+    private CancellationTokenSource? stackStop;
+    private uint? stackSequence;
+    private uint stackBaseSequence;
     private int pasting;
     private bool recordingShortcut, disposed;
 
@@ -56,12 +63,14 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
 
         History.Changed += HistoryChanged;
         Settings.Changed += SettingsChanged;
-        Rules.Changed += RulesChanged;
+        Rules.Changed += () => OnUi(RulesChanged);
         Plugins.Changed += (_, _) => OnUi(RulesChanged);
         Intake.Taken += Taken;
+        Intake.Changed += CurrentCopyChanged;
         Engine.Usage += Kit.CountAction;
         Engine.Refused += Kit.DropPending;
         Store.WriteFailed += () => Notices.Show("The history could not be saved. New clips stay only until MaccyPlus quits.");
+        Store.DeleteFailed += () => Notices.Show("Some history data could not be deleted.");
         services.Clipboard.Changed += ClipboardChanged;
         if (pasteWatch is not null) pasteWatch.Pasted += Pasted;
     }
@@ -148,8 +157,22 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         if (IsEnding) return;
         IsEnding = true;
         stopTaking?.Invoke();
+        Intake.Dispose();
         quit.Cancel();
-        if (Settings.Current.ClearOnQuit && !Settings.Broken) History.Clear();
+        if (Settings.Current.ClearOnQuit && !Settings.Broken)
+        {
+            if (Settings.Current.ClearSystemClipboard)
+            {
+                try { services.Clipboard.Clear().WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult(); }
+                catch (Exception e) when (e is TimeoutException or System.ComponentModel.Win32Exception or InvalidOperationException
+                    or OperationCanceledException)
+                {
+                    Log.Error($"Windows clipboard could not be cleared on quit ({e.GetType().Name}).");
+                }
+            }
+            History.Clear();
+        }
+        EndStack();
     }
 
     public void Dispose()
@@ -162,7 +185,6 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         hotKeys?.Dispose();
         pasteWatch?.Dispose();
         Kit.Dispose();
-        Intake.Dispose();
         History.Dispose();
         Plugins.Dispose();
         http.Dispose();
@@ -178,10 +200,15 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
 
     // ---- Clipboard ----
 
-    private async void Taken(CurrentCopy copy)
+    private void Taken(CurrentCopy copy)
+    {
+        if (copy.Own == OwnWrite.None) Track(Engine.NewCopy(copy, quit.Token));
+    }
+
+    private async void CurrentCopyChanged()
     {
         ShowTray();
-        if (copy.Own == OwnWrite.None) Track(Engine.NewCopy(copy, quit.Token));
+        var copy = Intake.Current;
         if (copy.ClipId is not { } id || History.Find(id) is not { Title.Length: 0 } clip ||
             clip.Content(ClipFormat.Image) is not { } image) return;
         if (await Task.Run(image.Data) is { } png && await services.ReadPicture(png) is { Length: > 0 } text && !IsEnding)
@@ -191,11 +218,18 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     private void ClipboardChanged()
     {
         // A copy from outside ends the stack, also one that is not recorded.
-        if (Stack is not null && !services.IsOwnWrite(services.Clipboard.Sequence)) EndStack();
+        var sequence = services.Clipboard.Sequence;
+        if (Stack is not null && sequence != (stackSequence ?? stackBaseSequence) &&
+            (stackSequence is not null || !services.IsOwnWrite(sequence)))
+            EndStack();
+        ShowTray();
     }
 
-    private Task<bool> PutText(string text, bool keepLocal, uint onlyIf) =>
-        services.Clipboard.Write([ClipContent.OfText(text)], OwnWrite.ActionResult, keepLocal, onlyIf);
+    private async Task<bool> PutText(string text, bool keepLocal, uint onlyIf) =>
+        !IsEnding && await services.Clipboard.Write([ClipContent.OfText(text)], OwnWrite.ActionResult, keepLocal, onlyIf, quit.Token) is not null;
+
+    public async Task<bool> CopyText(string text) =>
+        !IsEnding && await services.Clipboard.Write([ClipContent.OfText(text)], OwnWrite.ActionResult, keepLocal: false, stop: quit.Token) is not null;
 
     /// <summary>A clip was chosen in the pop-up: Enter, a click or its shortcut, with the modifiers that were held.</summary>
     public async Task Pick(Clip clip, ItemModifiers modifiers)
@@ -204,26 +238,29 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         if (action == ItemAction.Unknown) return;
         var into = target;
         ClosePopup();
-        if (!await Put(clip, action == ItemAction.PasteWithoutFormatting || ItemActions.RemoveFormatting(modifiers, Settings.Current)))
+        var sequence = await Put(clip, action == ItemAction.PasteWithoutFormatting || ItemActions.RemoveFormatting(modifiers, Settings.Current));
+        if (sequence is null)
         {
             Kit.DropPending();
             return;
         }
-        Kit.CountPick(settled: action == ItemAction.Copy || await Paste(into));
+        Kit.CountPick(settled: action == ItemAction.Copy || await Paste(into, sequence.Value));
     }
 
-    private async Task<bool> Paste(PasteTarget into)
+    private async Task<bool> Paste(PasteTarget into, uint sequence)
     {
         pasting++;
-        try { return await services.Paste(into, services.Clipboard.Sequence); }
+        try { return !IsEnding && await services.Paste(into, sequence); }
         finally { pasting--; }
     }
 
     /// <summary>Several clips, one after the other: each paste puts the next one on the clipboard.</summary>
     public async Task StartStack(IReadOnlyList<Clip> clips, ItemModifiers modifiers)
     {
-        if (clips.Count == 0) return;
+        if (IsEnding || clips.Count == 0 || clips.Any(clip => History.Find(clip.Id) is null)) return;
+        EndStack();
         var into = target;
+        var onlyIf = services.Clipboard.Sequence;
         ClosePopup();
         try { pasteWatch?.SetActive(true); }
         catch (System.ComponentModel.Win32Exception)
@@ -231,46 +268,74 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
             Notices.Show("Windows does not let MaccyPlus see when you paste, so clips can't be pasted one after the other.");
             return;
         }
-        Stack = new(clips, modifiers, Settings.Current);
+        var stack = new PasteStack(clips, modifiers, Settings.Current);
+        stackStop = CancellationTokenSource.CreateLinkedTokenSource(quit.Token);
+        stackBaseSequence = onlyIf;
+        Stack = stack;
         Tell();
-        if (!await Put(clips[0], Stack.RemoveFormatting)) { EndStack(); return; }
-        if (Stack?.PasteFirstImmediately == true && await Paste(into)) Pasted();
+        if (await StageStack(stack, clips[0], onlyIf) is { } staged && stack.PasteFirstImmediately &&
+            await Paste(into, staged) && ReferenceEquals(Stack, stack) && stackSequence == staged)
+            Pasted();
     }
 
     public void EndStack()
     {
         if (Stack is null) return;
         Stack = null;
-        pasteWatch?.SetActive(false);
+        stackSequence = null;
+        stackStop?.Cancel();
+        stackStop?.Dispose();
+        stackStop = null;
+        try { pasteWatch?.SetActive(false); }
+        catch (System.ComponentModel.Win32Exception e) { Log.Error($"Could not stop watching for paste ({e.GetType().Name})."); }
         Tell();
     }
 
     private async void Pasted()
     {
-        if (Stack is not { } stack) return;
+        if (Stack is not { } stack || stackSequence is not { } previous) return;
+        stackBaseSequence = previous;
+        stackSequence = null;
         if (stack.Advance() is { } next)
         {
             // The program is still reading the clip that was just pasted.
             await Task.Delay(150);
-            if (ReferenceEquals(Stack, stack) && !await Put(next, stack.RemoveFormatting)) EndStack();
-            else Tell();
+            await StageStack(stack, next, previous);
         }
         else EndStack();
     }
 
-    private async Task<bool> Put(Clip clip, bool plainOnly)
+    private async Task<uint?> StageStack(PasteStack stack, Clip clip, uint onlyIf)
     {
+        if (!ReferenceEquals(Stack, stack) || stackStop is null) return null;
+        var sequence = await Put(clip, stack.RemoveFormatting, onlyIf, stackStop.Token);
+        if (!ReferenceEquals(Stack, stack)) return null;
+        if (sequence is null || sequence != services.Clipboard.Sequence) { EndStack(); return null; }
+        stackSequence = sequence;
+        Tell();
+        return sequence;
+    }
+
+    private async Task<uint?> Put(Clip clip, bool plainOnly, uint? onlyIf = null, CancellationToken stop = default)
+    {
+        if (IsEnding || stop.IsCancellationRequested) return null;
+        var inHistory = History.Find(clip.Id) is not null;
         var contents = clip.Contents;
         if (plainOnly && contents.Any(c => c.Format == ClipFormat.Text))
             contents = [.. contents.Where(c => c.Format is ClipFormat.Text or ClipFormat.Files)];
-        if (await Task.Run(() => contents.Any(c => c.Data() is null)))
+        var missing = await Task.Run(() => contents.Any(c => c.Data() is null));
+        if (IsEnding || stop.IsCancellationRequested || inHistory && History.Find(clip.Id) is null) return null;
+        if (missing)
         {
             Notices.Show("This clip's stored data is damaged, so it was not copied.");
-            return false;
+            return null;
         }
-        if (await services.Clipboard.Write(contents, OwnWrite.Picked, clip.KeepLocal)) return true;
-        Notices.Show("Another program is using the clipboard. Try again.");
-        return false;
+        var sequence = await services.Clipboard.Write(contents, OwnWrite.Picked, clip.KeepLocal, onlyIf,
+            stop.CanBeCanceled ? stop : quit.Token);
+        if (sequence is null && !IsEnding && !stop.IsCancellationRequested &&
+            (onlyIf is null || onlyIf == services.Clipboard.Sequence))
+            Notices.Show("Another program is using the clipboard. Try again.");
+        return sequence;
     }
 
     // ---- Actions ----
@@ -278,7 +343,11 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     /// <summary>The actions of the rules that match, in order; the first is the default. Kept until the clip, a rule or a plugin changes.</summary>
     public Task<IReadOnlyList<ActionEngine.ResolvedAction>> Actions(Clip clip)
     {
-        if (!resolved.TryGetValue(clip.Id, out var task)) resolved[clip.Id] = task = Engine.Resolve(clip, quit.Token);
+        if (resolved.TryGetValue(clip.Id, out var cached) && cached.SourceApp == clip.SourceApp &&
+            cached.Contents.SequenceEqual(clip.Contents)) return cached.Actions;
+        var snapshot = new Clip { Id = clip.Id, Contents = clip.Contents.ToArray(), SourceApp = clip.SourceApp };
+        var task = Task.Run(() => Engine.Resolve(snapshot, quit.Token));
+        resolved[clip.Id] = new(snapshot.Contents, snapshot.SourceApp, task);
         return task;
     }
 
@@ -383,13 +452,14 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     /// <summary>Clears unpinned clips, or all of them. The caller has asked the user.</summary>
     public async Task Clear(bool all)
     {
+        EndStack();
         if (all) History.ClearAll();
         else History.Clear();
         if (!Settings.Current.ClearSystemClipboard) return;
         try { await services.Clipboard.Clear(); }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            Notices.Show("The history is cleared. The Windows clipboard was in use and is not.");
+            Notices.Show("The Windows clipboard was in use and could not be cleared.");
         }
     }
 
@@ -432,7 +502,9 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     private void ShowTray()
     {
         if (tray is null) return;
-        var recent = Settings.Current.ShowRecentCopyInMenuBar && Intake.Current.ClipId is { } id ? History.Find(id)?.Title : null;
+        var copy = Intake.Current;
+        var recent = Settings.Current.ShowRecentCopyInMenuBar && copy.Sequence == services.Clipboard.Sequence && copy.ClipId is { } id
+            ? History.Find(id)?.Title : null;
         tray.Tip = NotRecording is not null ? "MaccyPlus, turned off" : recent is { Length: > 0 } ? recent : "MaccyPlus";
         tray.Icon = Theme.Tray(NotRecording is not null);
     }
@@ -442,7 +514,9 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     private void HistoryChanged()
     {
         foreach (var id in resolved.Keys.Where(id => History.Find(id) is null).ToList()) resolved.Remove(id);
-        Tell();
+        ShowTray();
+        if (Stack is { } stack && stack.Items.Any(clip => History.Find(clip.Id) is null)) EndStack();
+        else Tell();
     }
 
     private void SettingsChanged() => OnUi(() =>
@@ -465,9 +539,8 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         if (!IsEnding) Changed?.Invoke();
     }
 
-    private static void OnUi(Action action)
+    private void OnUi(Action action)
     {
-        var ui = Application.Current.Dispatcher;
         if (ui.CheckAccess()) action();
         else ui.BeginInvoke(action);
     }
@@ -478,7 +551,6 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     {
         using var identity = WindowsIdentity.GetCurrent();
         using var process = Process.GetCurrentProcess();
-        var ui = Application.Current.Dispatcher;
         var endpoint = new HistoryEndpoint(this);
         var server = new HistoryServer(HistoryPipe.Name(identity.User!.Value, process.SessionId),
             (request, stop) => ui.InvokeAsync(() => endpoint.Handle(request, stop)).Task.Unwrap(),
@@ -507,10 +579,11 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     void IHistoryCommands.Edit(Clip clip, string? label, string? note) => History.SetLabelAndNote(clip.Id, label, note);
     void IHistoryCommands.Pin(Clip clip, bool pinned) { if (clip.IsPinned != pinned) History.TogglePin(clip.Id); }
     void IHistoryCommands.Top(Clip clip) => History.MoveToTop(clip.Id);
-    void IHistoryCommands.Delete(Clip clip) => History.Delete(clip.Id);
+    bool IHistoryCommands.Delete(Clip clip) => History.Delete(clip.Id);
 
     async Task IHistoryCommands.Copy(Clip clip, CancellationToken stop)
     {
-        if (!await Put(clip, plainOnly: false)) throw new ActionException("The clip could not be copied.");
+        stop.ThrowIfCancellationRequested();
+        if (await Put(clip, plainOnly: false) is null) throw new ActionException("The clip could not be copied.");
     }
 }

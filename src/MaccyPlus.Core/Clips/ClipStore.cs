@@ -11,9 +11,12 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
     private readonly Dictionary<Guid, StoredClip> stored = [];
     private bool loaded;
     private bool reportedFailure;
+    private bool reportedDeleteFailure;
+    private bool unknownActivePayloads;
 
     public bool Unavailable { get; private set; }
     public event Action? WriteFailed;
+    public event Action? DeleteFailed;
 
     internal Action<string>? BeforeStep { get; set; }
 
@@ -46,6 +49,7 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
             var unreadable = false;
             loaded = true;
             Unavailable = false;
+            unknownActivePayloads = false;
             string[] files;
             try { files = Directory.GetFiles(folder, "*.clip"); }
             catch (DirectoryNotFoundException) { return []; }
@@ -93,49 +97,74 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
                 return clips;
             }
 
-            foreach (var file in damaged) ArchiveDamaged(file);
-            if (!unreadable && damaged.Count == 0) Sweep();
+            unknownActivePayloads = unreadable;
+            foreach (var file in damaged)
+                if (!ArchiveDamaged(file)) unknownActivePayloads = true;
+            Sweep();
             return clips;
         }
     }
 
-    public void Save(Clip clip) => Write(() => SaveClip(clip, metadataOnly: false));
-    public void SaveMetadata(Clip clip) => Write(() => SaveClip(clip, metadataOnly: true));
+    public bool Save(Clip clip) => Write(() => SaveClip(clip, metadataOnly: false));
+    public bool SaveMetadata(Clip clip) => Write(() => SaveClip(clip, metadataOnly: true));
 
-    public void Delete(IEnumerable<Guid> ids) => Write(() =>
+    internal bool IsSaved(Guid id)
     {
-        Exception? failure = null;
-        foreach (var id in ids)
+        lock (gate) return stored.ContainsKey(id);
+    }
+
+    public IReadOnlySet<Guid> Delete(IEnumerable<Guid> ids)
+    {
+        lock (gate)
         {
-            if (!stored.TryGetValue(id, out var clip)) continue;
-            try
+            if (!loaded) Load();
+            var deleted = new HashSet<Guid>();
+            foreach (var id in ids)
             {
-                File.Delete(clip.Path!);
-                stored.Remove(id);
-                RemovePayloads(clip.Contents, []);
+                try
+                {
+                    if (stored.TryGetValue(id, out var clip))
+                    {
+                        if (Unavailable) throw new IOException();
+                        File.Delete(clip.Path!);
+                        stored.Remove(id);
+                    }
+                    deleted.Add(id);
+                    if (clip is not null) RemovePayloads(clip.Contents, []);
+                }
+                catch (Exception ex) when (IsStorageError(ex)) { ReportDeleteFailure(ex); }
             }
-            catch (Exception ex) when (IsStorageError(ex)) { failure ??= ex; }
+            return deleted;
         }
-        if (failure is not null) ReportWriteFailure(failure);
-    });
+    }
 
     /// <summary>The user cleared everything: files that could not be read hold copied text too.</summary>
-    public void DeleteDamaged() => Write(() =>
-    {
-        var damaged = Path.Combine(folder, "damaged");
-        if (Directory.Exists(damaged)) Directory.Delete(damaged, recursive: true);
-    });
-
-    private void Write(Action action)
+    public void DeleteDamaged()
     {
         lock (gate)
         {
             if (!loaded) Load();
             if (Unavailable) return;
-            try { action(); }
+            try
+            {
+                if (Directory.Exists(DamagedFolder)) Directory.Delete(DamagedFolder, recursive: true);
+                Sweep(deleting: true);
+            }
+            catch (Exception ex) when (IsStorageError(ex)) { ReportDeleteFailure(ex); }
+        }
+    }
+
+    private bool Write(Action action)
+    {
+        lock (gate)
+        {
+            if (!loaded) Load();
+            if (Unavailable) return false;
+            try { action(); return true; }
             catch (Exception ex) when (IsStorageError(ex) || ex is CryptographicException)
             {
                 ReportWriteFailure(ex);
+                return false;
             }
         }
     }
@@ -175,8 +204,12 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
         AtomicFile.Write(path, protector.Protect(JsonSerializer.SerializeToUtf8Bytes(record)));
         stored[clip.Id] = record;
 
-        BeforeStep?.Invoke("cleanup");
-        RemovePayloads(oldContents, contents);
+        try
+        {
+            BeforeStep?.Invoke("cleanup");
+            RemovePayloads(oldContents, contents);
+        }
+        catch (Exception ex) when (IsStorageError(ex)) { ReportWriteFailure(ex); }
     }
 
     private ClipContent LoadContent(StoredContent content)
@@ -214,38 +247,50 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
         return null;
     }
 
-    private void ArchiveDamaged(string path)
+    private string DamagedFolder => Path.Combine(folder, "damaged");
+
+    private bool ArchiveDamaged(string path)
     {
         try
         {
-            var damaged = Path.Combine(folder, "damaged");
-            Directory.CreateDirectory(damaged);
-            File.Move(path, Path.Combine(damaged, $"{Guid.NewGuid():N}.clip"));
+            Directory.CreateDirectory(DamagedFolder);
+            File.Move(path, Path.Combine(DamagedFolder, $"{Guid.NewGuid():N}.clip"));
             log.Error("A damaged history file was preserved.");
+            return true;
         }
         catch (Exception ex) when (IsStorageError(ex))
         {
             log.Error($"A damaged history file could not be moved ({ex.GetType().Name}).");
+            return false;
         }
     }
 
-    private void Sweep()
+    private void Sweep(bool deleting = false)
     {
         var referenced = stored.Values.SelectMany(item => item.Contents).Select(c => c.Name).ToHashSet();
         try
         {
+            var keepPayloads = unknownActivePayloads || HasDamagedMetadata();
             foreach (var file in Directory.EnumerateFiles(folder))
             {
                 var name = Path.GetFileName(file);
-                if ((IsPayloadName(name) && !referenced.Contains(name)) ||
+                if ((!keepPayloads && IsPayloadName(name) && !referenced.Contains(name)) ||
                     (name.EndsWith(".tmp", StringComparison.Ordinal) && Guid.TryParseExact(name[..^4], "N", out _)))
                     File.Delete(file);
             }
         }
         catch (Exception ex) when (IsStorageError(ex))
         {
+            if (ex is DirectoryNotFoundException && !Directory.Exists(folder)) return;
+            if (deleting) ReportDeleteFailure(ex);
             log.Error($"History cleanup failed ({ex.GetType().Name}).");
         }
+    }
+
+    private bool HasDamagedMetadata()
+    {
+        try { return Directory.EnumerateFiles(DamagedFolder, "*.clip").Any(); }
+        catch (DirectoryNotFoundException) { return false; }
     }
 
     private void RemovePayloads(IEnumerable<StoredContent> previous, IReadOnlyCollection<StoredContent> current)
@@ -261,6 +306,14 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
         reportedFailure = true;
         log.Error($"History could not be written ({ex.GetType().Name}).");
         WriteFailed?.Invoke();
+    }
+
+    private void ReportDeleteFailure(Exception ex)
+    {
+        if (reportedDeleteFailure) return;
+        reportedDeleteFailure = true;
+        log.Error($"History data could not be deleted ({ex.GetType().Name}).");
+        DeleteFailed?.Invoke();
     }
 
     private static bool IsStorageError(Exception ex) =>

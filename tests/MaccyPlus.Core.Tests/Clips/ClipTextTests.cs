@@ -54,10 +54,28 @@ public sealed class ClipTextTests
     }
 
     [Fact]
-    public void ConversionStopsAtTwoMegabytes()
+    public void PreviewStopsAtTheByteLimit()
     {
-        var input = new string('x', (2 * 1024 * 1024) + 1) + "outside";
-        Assert.Equal(2 * 1024 * 1024, ClipText.HtmlToText(Encoding.UTF8.GetBytes(input)).Length);
-        Assert.Equal((2 * 1024 * 1024) - 7, ClipText.RtfToText(Encoding.UTF8.GetBytes("{\\rtf1 " + input)).Length);
+        var input = new string('x', ClipText.PreviewByteLimit - 1) + "é outside";
+        var preview = ClipText.Preview([ClipContent.OfText(input)]);
+        Assert.True(preview.Truncated);
+        Assert.Equal(ClipText.PreviewByteLimit - 1, preview.Text.Length);
     }
+
+    [Theory]
+    [InlineData(ClipFormat.Text)]
+    [InlineData(ClipFormat.Html)]
+    [InlineData(ClipFormat.Rtf)]
+    public void PlainTextKeepsTheWholeValueIncludingMultibyteCharacters(ClipFormat format)
+    {
+        var words = new string('a', 2 * 1024 * 1024 - 1) + "é end";
+        var source = format switch
+        {
+            ClipFormat.Html => "<p>" + words + "</p>",
+            ClipFormat.Rtf => "{\\rtf1 " + words.Replace("é", "\\u233?", StringComparison.Ordinal) + "}",
+            _ => words
+        };
+        Assert.True(words == ClipText.PlainText([new(format, Encoding.UTF8.GetBytes(source))]));
+    }
+
 }

@@ -1,5 +1,4 @@
 using System.Collections.Frozen;
-using System.Text;
 using System.Text.RegularExpressions;
 
 namespace MaccyPlus.Core;
@@ -51,21 +50,27 @@ public static class CopyFilter
         var wanted = contents.Where(content => Wanted(content.Format, settings)).ToList();
         var plain = wanted.Where(content => content.Format == ClipFormat.Text).ToArray();
         var text = new List<string>(plain.Length);
-        List<string>? richText = null;
+        var inspect = !settings.IgnoreRegexp.IsEmpty;
+        List<string?>? richText = null;
         foreach (var content in plain)
         {
-            var value = content.Data() is { } bytes ? Encoding.UTF8.GetString(bytes) : "";
+            var value = inspect ? ClipText.FilterText(content) : ClipText.TextFrom(content);
+            if (value is null) return new([], CopyIgnoreReason.Format);
             text.Add(value);
             if (string.IsNullOrWhiteSpace(value))
             {
-                richText ??= RichText(wanted);
-                if (!richText.Any(value => value.Length > 0)) wanted.Remove(content);
+                richText ??= RichText(wanted, inspect);
+                if (!richText.Any(value => value is { Length: > 0 })) wanted.Remove(content);
             }
         }
 
-        if (!settings.IgnoreRegexp.IsEmpty)
+        if (inspect)
         {
-            text.AddRange(richText ?? RichText(wanted));
+            foreach (var value in richText ?? RichText(wanted, inspect))
+            {
+                if (value is null) return new([], CopyIgnoreReason.Format);
+                text.Add(value);
+            }
             foreach (var pattern in settings.IgnoreRegexp)
             {
                 if (pattern is null) continue;
@@ -84,8 +89,9 @@ public static class CopyFilter
             : new(wanted.AsReadOnly(), null);
     }
 
-    private static List<string> RichText(IEnumerable<ClipContent> contents) =>
-        contents.Where(content => content.Format is ClipFormat.Rtf or ClipFormat.Html).Select(ClipText.TextFrom).ToList();
+    private static List<string?> RichText(IEnumerable<ClipContent> contents, bool inspect) =>
+        contents.Where(content => content.Format is ClipFormat.Rtf or ClipFormat.Html)
+            .Select(content => inspect ? ClipText.FilterText(content) : ClipText.TextFrom(content)).ToList();
 
     private static bool AppIsIgnored(ClipboardMarks marks, AppSettings settings)
     {

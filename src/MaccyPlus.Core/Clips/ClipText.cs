@@ -8,24 +8,34 @@ namespace MaccyPlus.Core;
 
 public static class ClipText
 {
-    private const int MaxInput = 2 * 1024 * 1024;
+    public const int PreviewByteLimit = 2 * 1024 * 1024;
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
     public static string PlainText(Clip clip) => PlainText(clip.Contents, clip.Title);
 
     public static string PlainText(IReadOnlyList<ClipContent> contents, string fallback = "")
+        => ReadText(contents, fallback, preview: false).Text;
+
+    public static (string Text, bool Truncated) Preview(IReadOnlyList<ClipContent> contents, string fallback = "")
+        => ReadText(contents, fallback, preview: true);
+
+    private static (string Text, bool Truncated) ReadText(IReadOnlyList<ClipContent> contents, string fallback, bool preview)
     {
-        var files = Files(contents);
-        if (files.Count > 0) return string.Join('\n', files);
+        var files = Files(preview ? contents.Where(c => c.Length <= PreviewByteLimit).ToArray() : contents);
+        if (files.Count > 0) return (string.Join('\n', files), false);
 
         foreach (var format in new[] { ClipFormat.Text, ClipFormat.Rtf, ClipFormat.Html })
         {
             foreach (var content in contents.Where(item => item.Format == format))
             {
-                var value = TextFrom(content);
-                if (value.Length > 0) return value;
+                if (content.Data() is not { } data) continue;
+                var truncated = preview && data.Length > PreviewByteLimit;
+                var bytes = truncated ? PreviewBytes(data, format) : data.AsSpan();
+                var value = Decode(format, bytes);
+                if (value.Length > 0 || truncated) return (value, truncated);
             }
         }
-        return fallback;
+        return (fallback, false);
     }
 
     public static IReadOnlyList<string> Files(Clip clip) => Files(clip.Contents);
@@ -33,10 +43,10 @@ public static class ClipText
     public static IReadOnlyList<string> Files(IReadOnlyList<ClipContent> contents)
     {
         var paths = new List<string>();
-        foreach (var content in contents.Where(item => item.Format == ClipFormat.Files && item.Length <= MaxInput))
+        foreach (var content in contents.Where(item => item.Format == ClipFormat.Files))
         {
             var bytes = content.Data();
-            if (bytes is null || bytes.Length > MaxInput) continue;
+            if (bytes is null) continue;
             try
             {
                 var files = JsonSerializer.Deserialize<string[]>(bytes);
@@ -50,7 +60,7 @@ public static class ClipText
     public static string Title(Clip clip, bool showSpecialSymbols = true) => Title(clip.Contents, showSpecialSymbols);
 
     public static string Title(IReadOnlyList<ClipContent> contents, bool showSpecialSymbols = true) =>
-        contents.Any(content => content.Format == ClipFormat.Image) ? "" : FormatTitle(PlainText(contents), showSpecialSymbols);
+        contents.Any(content => content.Format == ClipFormat.Image) ? "" : FormatTitle(Preview(contents).Text, showSpecialSymbols);
 
     internal static string FormatTitle(string text, bool showSpecialSymbols)
     {
@@ -74,28 +84,53 @@ public static class ClipText
         return text;
     }
 
-    internal static string TextFrom(ClipContent content)
+    internal static string? FilterText(ClipContent content)
     {
-        if (content.Data() is not { } bytes) return "";
-        return content.Format switch
+        if (content.Data() is not { } bytes) return null;
+        try
         {
-            ClipFormat.Text => Encoding.UTF8.GetString(bytes.AsSpan(0, Math.Min(bytes.Length, MaxInput))),
-            ClipFormat.Rtf => RtfToText(bytes),
-            ClipFormat.Html => HtmlToText(bytes),
-            _ => ""
-        };
+            if (content.Format == ClipFormat.Text) return StrictUtf8.GetString(bytes);
+            string text;
+            bool complete;
+            if (content.Format == ClipFormat.Html)
+                text = HtmlToText(bytes, StrictUtf8, out complete);
+            else
+                text = RtfToText(bytes, out complete);
+            return complete ? text : null;
+        }
+        catch (DecoderFallbackException) { return null; }
     }
 
-    public static string HtmlToText(ReadOnlySpan<byte> bytes)
+    internal static string TextFrom(ClipContent content) => content.Data() is { } bytes ? Decode(content.Format, bytes) : "";
+
+    private static string Decode(ClipFormat format, ReadOnlySpan<byte> bytes) => format switch
     {
-        bytes = bytes[..Math.Min(bytes.Length, MaxInput)];
-        var text = Encoding.UTF8.GetString(HtmlFragment(bytes));
+        ClipFormat.Text => Encoding.UTF8.GetString(bytes),
+        ClipFormat.Rtf => RtfToText(bytes),
+        ClipFormat.Html => HtmlToText(bytes),
+        _ => ""
+    };
+
+    private static ReadOnlySpan<byte> PreviewBytes(byte[] bytes, ClipFormat format)
+    {
+        var end = PreviewByteLimit;
+        if (format is ClipFormat.Text or ClipFormat.Html)
+            while (end > 0 && (bytes[end] & 0xc0) == 0x80) end--;
+        return bytes.AsSpan(0, end);
+    }
+
+    public static string HtmlToText(ReadOnlySpan<byte> bytes) => HtmlToText(bytes, Encoding.UTF8, out _);
+
+    private static string HtmlToText(ReadOnlySpan<byte> bytes, Encoding encoding, out bool complete)
+    {
+        var text = encoding.GetString(HtmlFragment(bytes, out complete));
         const string startMarker = "<!--StartFragment-->";
         var start = text.IndexOf(startMarker, StringComparison.OrdinalIgnoreCase);
         if (start >= 0)
         {
             start += startMarker.Length;
             var end = text.IndexOf("<!--EndFragment-->", start, StringComparison.OrdinalIgnoreCase);
+            if (end < 0) complete = false;
             text = end >= 0 ? text[start..end] : text[start..];
         }
         else if (text.StartsWith("Version:", StringComparison.OrdinalIgnoreCase) && text.IndexOf('<') is var html && html >= 0)
@@ -113,7 +148,7 @@ public static class ClipText
             if (raw is not null)
             {
                 var closing = text.IndexOf("</" + raw, i, StringComparison.OrdinalIgnoreCase);
-                if (closing < 0) break;
+                if (closing < 0) { complete = false; break; }
                 i = closing;
                 // A longer tag name does not end a raw-text element.
                 var after = i + raw.Length + 2;
@@ -128,7 +163,7 @@ public static class ClipText
             if (text.AsSpan(i).StartsWith("<!--", StringComparison.Ordinal))
             {
                 var end = text.IndexOf("-->", i + 4, StringComparison.Ordinal);
-                if (end < 0) break;
+                if (end < 0) { complete = false; break; }
                 i = end + 3;
                 continue;
             }
@@ -136,7 +171,7 @@ public static class ClipText
             if (text[i] == '<' && i + 1 < text.Length && (char.IsAsciiLetter(text[i + 1]) || text[i + 1] is '/' or '!'))
             {
                 var end = EndOfTag(text, i + 1);
-                if (end < 0) break;
+                if (end < 0) { complete = false; break; }
                 var closing = text[i + 1] == '/';
                 var nameStart = i + (closing ? 2 : 1);
                 var nameEnd = nameStart;
@@ -179,13 +214,18 @@ public static class ClipText
         return output.ToString();
     }
 
-    private static ReadOnlySpan<byte> HtmlFragment(ReadOnlySpan<byte> bytes)
+    private static ReadOnlySpan<byte> HtmlFragment(ReadOnlySpan<byte> bytes, out bool complete)
     {
+        complete = true;
         if (!bytes.StartsWith("Version:"u8) && !bytes.StartsWith("StartHTML:"u8)) return bytes;
         var header = bytes[..Math.Min(1024, bytes.Length)];
         var start = HeaderOffset(header, "StartFragment:"u8);
         var end = HeaderOffset(header, "EndFragment:"u8);
-        if (start > 0 && start <= end && start < bytes.Length) return bytes[start..Math.Min(end, bytes.Length)];
+        if (start > 0 && end >= 0)
+        {
+            complete = start <= end && end <= bytes.Length;
+            if (start <= end && start <= bytes.Length) return bytes[start..Math.Min(end, bytes.Length)];
+        }
         return bytes;
     }
 
@@ -227,15 +267,18 @@ public static class ClipText
 
     private readonly record struct RtfState(bool Ignore, int FallbackLength, Encoding Encoding);
 
-    public static string RtfToText(ReadOnlySpan<byte> bytes)
+    public static string RtfToText(ReadOnlySpan<byte> bytes) => RtfToText(bytes, out _);
+
+    private static string RtfToText(ReadOnlySpan<byte> bytes, out bool complete)
     {
-        bytes = bytes[..Math.Min(bytes.Length, MaxInput)];
+        complete = false;
         if (!bytes.StartsWith("{\\rtf"u8)) return "";
         var output = new StringBuilder();
         var groups = new Stack<RtfState>();
         var state = new RtfState(false, 1, Encoding.GetEncoding(1252));
         var pending = new List<byte>();
         var fallback = 0;
+        var valid = true;
 
         void Flush()
         {
@@ -278,6 +321,7 @@ public static class ClipText
                     if (groups.Count == 0)
                     {
                         Flush();
+                        complete = valid && bytes[i..].IndexOfAnyExcept("\0 \r\n\t"u8) < 0;
                         return output.ToString();
                     }
                     continue;
@@ -297,6 +341,7 @@ public static class ClipText
                     case (byte)'\\' or (byte)'{' or (byte)'}': Byte(symbol); break;
                     case (byte)'\'' when i + 1 < bytes.Length:
                         if (byte.TryParse(bytes.Slice(i, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var value)) Byte(value);
+                        else valid = false;
                         i += 2;
                         break;
                     case (byte)'~': Character('\u00a0'); break;
@@ -358,7 +403,7 @@ public static class ClipText
                     };
                     Flush();
                     try { state = state with { Encoding = Encoding.GetEncoding(codePage) }; }
-                    catch (Exception ex) when (ex is ArgumentException or NotSupportedException) { }
+                    catch (Exception ex) when (ex is ArgumentException or NotSupportedException) { valid = false; }
                     break;
             }
         }
