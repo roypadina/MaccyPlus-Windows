@@ -28,7 +28,6 @@ internal sealed partial class PopupView : Border
     private readonly ScrollViewer banner;
     private readonly Grid body = new();
     private readonly ScrollViewer footer;
-    private readonly Style scrollGutter;
     private readonly Border preview = new() { Visibility = Visibility.Collapsed };
     private readonly DispatcherTimer autoPreview = new(DispatcherPriority.Background);
     private readonly ClipList list;
@@ -62,7 +61,6 @@ internal sealed partial class PopupView : Border
     {
         this.model = model;
         this.picture = picture;
-        scrollGutter = ScrollStyle(ScrollGutter);
         banner = Scroller();
         footer = Scroller();
 
@@ -579,22 +577,24 @@ internal sealed partial class PopupView : Border
         SearchChanged(value);
     }
 
-    private Style ScrollStyle(double inset)
+    /// <summary>The kit's bar lies over the content. Padding moves the content away from it, only while there is a bar.</summary>
+    private static ScrollViewer ClearOfBar(ScrollViewer scroll, double inset)
     {
-        // Padding in the kit's template moves the presenter without moving its overlay scrollbar.
-        var style = new Style(typeof(ScrollViewer), (Style)FindResource(typeof(ScrollViewer)));
-        var gutter = new Trigger { Property = ScrollViewer.ComputedVerticalScrollBarVisibilityProperty, Value = Visibility.Visible };
-        gutter.Setters.Add(new Setter(PaddingProperty, new Thickness(0, 0, inset, 0)));
-        style.Triggers.Add(gutter);
-        return style;
+        scroll.ScrollChanged += (_, e) =>
+        {
+            if (!ReferenceEquals(e.OriginalSource, scroll)) return;
+            var right = scroll.ComputedVerticalScrollBarVisibility == Visibility.Visible ? inset : 0;
+            if (scroll.Padding.Right != right) scroll.Padding = new Thickness(0, 0, right, 0);
+        };
+        return scroll;
     }
 
-    private ScrollViewer Scroller() => new()
+    private static ScrollViewer Scroller() => ClearOfBar(new()
     {
-        Style = scrollGutter, Focusable = false, ClipToBounds = true,
+        Focusable = false, ClipToBounds = true,
         VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-    };
+    }, ScrollGutter);
 
     private static void Outline(Border box, string ink, bool show)
     {

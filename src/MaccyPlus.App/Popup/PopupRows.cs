@@ -354,12 +354,17 @@ internal sealed partial class PopupView
             ItemsPanel = new ItemsPanelTemplate(panel);
             var items = new FrameworkElementFactory(typeof(ItemsPresenter));
             var scroll = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ScrollViewer");
-            scroll.SetValue(StyleProperty, view.ScrollStyle(ScrollGutter + 5));
             scroll.SetValue(ScrollViewer.CanContentScrollProperty, true);
             scroll.SetValue(ScrollViewer.HorizontalScrollBarVisibilityProperty, ScrollBarVisibility.Disabled);
             scroll.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
             scroll.AppendChild(items);
             Template = new ControlTemplate(typeof(ListBox)) { VisualTree = scroll };
+        }
+
+        public override void OnApplyTemplate()
+        {
+            base.OnApplyTemplate();
+            if (GetTemplateChild("PART_ScrollViewer") is ScrollViewer scroll) ClearOfBar(scroll, ScrollGutter + 5);
         }
 
         protected override DependencyObject GetContainerForItemOverride() => new ClipRow(view);
@@ -461,7 +466,9 @@ internal sealed partial class PopupView
             }
             icon = new Image { Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center }.Smooth();
             var appIcon = settings.ShowApplicationIcons && view.picture ? SampleIcon(clip.SourceApp) : icon;
-            var iconSlot = new Border { Width = 14, Child = appIcon }.Margin(0, 0, 5);
+            var iconSlot = settings.ShowApplicationIcons
+                ? new Border { Width = 14, Child = appIcon }.Margin(0, 0, 5)
+                : new Border { Width = 5 }; // as on the Mac: a title without an icon starts a little further in
             UIElement? swatch = settings.ShowHexColorSwatch && Swatch(clip.Title) is { } color
                 ? new Border { Background = color, Width = 12, Height = 12, VerticalAlignment = VerticalAlignment.Center }.Margin(0, 0, 5)
                 : null;

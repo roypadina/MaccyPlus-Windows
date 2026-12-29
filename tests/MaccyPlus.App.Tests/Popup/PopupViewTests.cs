@@ -86,7 +86,7 @@ public sealed class PopupViewTests
 
             Assert.Equal(barVisibility, scroll.ComputedVerticalScrollBarVisibility);
             Assert.InRange(row.ActualWidth, rowWidth - 1, rowWidth + 1);
-            Assert.InRange(title.TranslatePoint(new Point(), view).X, 28.5, 29.5);
+            Assert.InRange(title.TranslatePoint(new Point(), view).X, 14.5, 15.5);
             Assert.InRange(Right(shortcut, view), rowWidth - 8, rowWidth - 6);
             if (count > 9)
             {
@@ -117,6 +117,22 @@ public sealed class PopupViewTests
             var scroll = (ScrollViewer)list.Template.FindName("PART_ScrollViewer", list);
             Assert.True(scroll.ScrollableHeight == 0, $"The list misses {scroll.ScrollableHeight} of {scroll.ExtentHeight}.");
             Assert.InRange(scroll.ViewportHeight - scroll.ExtentHeight, 0, 6);
+            view.End();
+        });
+    }
+
+    [Fact]
+    public void ProgramIconsMoveTheTitleAsOnTheMac()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            sample.Model.Settings.Update(s => s with { ShowApplicationIcons = true });
+            sample.Add("Sample clip", "notepad.exe");
+            var view = new PopupView(sample.Model, picture: true);
+            view.Begin(false, ItemModifiers.None);
+            using var rendered = new HiddenView(view, 450, 430);
+            Assert.InRange(Assert.Single(Ui.Parts<PopupTitleText>(view)).TranslatePoint(new Point(), view).X, 28.5, 29.5);
             view.End();
         });
     }
@@ -195,7 +211,7 @@ public sealed class PopupViewTests
             var title = Assert.Single(Ui.Parts<PopupTitleText>(Ui.Find<ListBox>(view, "Clipboard history")));
             Assert.Equal(FlowDirection.RightToLeft, title.Words.FlowDirection);
             Assert.Equal(TextAlignment.Left, title.Words.TextAlignment);
-            Assert.InRange(title.Words.TransformToVisual(view).TransformBounds(new Rect(title.Words.RenderSize)).Left, 28.5, 29.5);
+            Assert.InRange(title.Words.TransformToVisual(view).TransformBounds(new Rect(title.Words.RenderSize)).Left, 14.5, 15.5);
             var preview = Ui.Find<ScrollViewer>(view, "Clip preview");
             var bar = (ScrollBar)preview.Template.FindName("PART_VerticalScrollBar", preview);
             var presenter = (ScrollContentPresenter)preview.Template.FindName("PART_ScrollContentPresenter", preview);

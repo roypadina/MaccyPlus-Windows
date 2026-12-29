@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace MaccyPlus.Core;
 
 internal readonly record struct FileStamp(DateTime LastWrite, DateTime Created, long Length)
@@ -18,7 +16,6 @@ internal sealed class FileChangeWatcher : IDisposable
     private readonly FileSystemWatcher watcher;
     private readonly Timer timer;
     private readonly Action reload;
-    private long lastChange;
     private bool disposed;
 
     public FileChangeWatcher(string path, Action reload)
@@ -48,7 +45,6 @@ internal sealed class FileChangeWatcher : IDisposable
         lock (gate)
         {
             if (disposed) return;
-            lastChange = Stopwatch.GetTimestamp();
             timer.Change(QuietTime, Timeout.InfiniteTimeSpan);
         }
     }
@@ -57,7 +53,7 @@ internal sealed class FileChangeWatcher : IDisposable
     {
         lock (gate)
         {
-            if (disposed || Stopwatch.GetElapsedTime(lastChange) < QuietTime) return;
+            if (disposed) return;
         }
         reload();
     }
