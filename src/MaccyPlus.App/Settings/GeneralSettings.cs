@@ -85,7 +85,7 @@ internal sealed partial class SettingsPages
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontFamily = PDFont.MonoFamily,
             }.Named("Last usage report JSON");
             return Sheet("Last Usage Report", "", body,
-                [new PDButton("Done", close, "Close (Esc)", PDButtonKind.Filled).Default().Cancel()]);
+                [new PDButton("Done", close, "Close (Esc)", PDButtonKind.Filled, small: true).Default().Cancel()]);
         });
     }
 

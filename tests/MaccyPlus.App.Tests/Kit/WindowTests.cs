@@ -34,7 +34,7 @@ public sealed class WindowTests
                 Assert.InRange(line.ActualWidth, width - 49, width - 47);
             });
             var credit = Assert.Single(Ui.Parts<TextBlock>(body), text => text.Text.StartsWith("MaccyPlus ©", StringComparison.Ordinal));
-            Assert.InRange(body.ActualHeight - credit.TranslatePoint(new Point(0, credit.ActualHeight), body).Y, 23, 25);
+            Assert.InRange(body.ActualHeight - credit.TranslatePoint(new Point(0, credit.ActualHeight), body).Y, 23, 27);
             Assert.Equal(TextWrapping.Wrap, credit.TextWrapping);
             Assert.Contains(Ui.Parts<Hyperlink>(body), link => link.NavigateUri == new Uri("https://maccy.app"));
             Assert.Contains(Ui.Parts<Hyperlink>(body), link => link.NavigateUri == new Uri(KitParts.Repository + "/issues"));

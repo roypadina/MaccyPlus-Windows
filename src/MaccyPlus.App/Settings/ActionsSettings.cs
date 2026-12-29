@@ -414,7 +414,7 @@ internal sealed partial class SettingsPages
             Refresh();
         });
         var sheet = Sheet("Terminal apps", "Copies from these apps count as coming from a terminal (the “From terminal” condition).",
-            group, [new PDButton("Done", close, "", PDButtonKind.Filled).Default().Cancel()], new PDFlow(6, add, reset),
+            group, [new PDButton("Done", close, "", PDButtonKind.Filled, small: true).Default().Cancel()], new PDFlow(6, add, reset),
             wash: true, scroll: true);
         var factor = owner is SettingsWindow settings ? settings.TextScale : 1;
         var room = owner is null ? 480 : PDScreen.Room(owner).Height;

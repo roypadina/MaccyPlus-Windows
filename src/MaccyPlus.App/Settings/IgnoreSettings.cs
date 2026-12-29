@@ -106,7 +106,7 @@ internal sealed partial class SettingsPages
                     })) return;
                     Fill(value);
                     close();
-                }, "", PDButtonKind.Filled).Default();
+                }, "", PDButtonKind.Filled, small: true).Default();
                 field.Box.Loaded += (_, _) => { field.Box.Focus(); field.Box.SelectAll(); };
                 return Sheet(label, "", new PDGroup("", field), [Small("Cancel", close).Cancel(), save]);
             });
@@ -124,7 +124,7 @@ internal sealed partial class SettingsPages
             .Select(option => (Id: option.Id!, option.App.Name, Row: AppRow(option.Id!, option.App.Name, option.App.Path, showId: true)))
             .ToArray();
         var list = SettingsList("Installed and running programs", min: 150, max: 305);
-        var accept = new PDButton("Choose", Accept, "", PDButtonKind.Filled).Default();
+        var accept = new PDButton("Choose", Accept, "", PDButtonKind.Filled, small: true).Default();
         list.SelectionChanged += (_, _) => accept.IsEnabled = list.SelectedItem is not null;
         list.MouseDoubleClick += (_, e) =>
         {

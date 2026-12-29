@@ -48,6 +48,7 @@ internal sealed partial class SettingsPages
 
         void FillPage()
         {
+            if (disposed) return; // Loaded can come after the window was closed
             var descriptors = Providers(ProviderKind.Condition).Concat(Providers(ProviderKind.Action));
             var builtins = descriptors.Where(d => d.Source.Kind == SourceKind.Builtin && d.Id != BuiltinProviders.RunShortcutId)
                 .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
@@ -302,7 +303,7 @@ internal sealed partial class SettingsPages
         return Sheet($"“{name}” requests permissions",
             install ? "If you install this plugin, it will be able to:" : "If you allow this plugin, it will be able to:",
             V(6, rows),
-            [Small("Cancel", cancel).Cancel(), new PDButton(install ? "Install anyway" : "Allow", allow, "", PDButtonKind.Filled)],
+            [Small("Cancel", cancel).Cancel(), new PDButton(install ? "Install anyway" : "Allow", allow, "", PDButtonKind.Filled, small: true)],
             sign: new PDSign(PDRole.Turn, PDGlyph.Shield, 36));
     }
 
@@ -325,7 +326,7 @@ internal sealed partial class SettingsPages
                 add.IsEnabled = Address(out _);
                 ShowProblem(pluginStatus);
             }
-        }, "", PDButtonKind.Filled).Default();
+        }, "", PDButtonKind.Filled, small: true).Default();
         field.TextChanged += (_, _) => Validate();
         field.Loaded += (_, _) => field.Focus();
         Validate();

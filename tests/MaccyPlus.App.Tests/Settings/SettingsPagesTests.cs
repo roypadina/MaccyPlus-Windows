@@ -34,7 +34,7 @@ public sealed class SettingsPagesTests
                 Assert.Equal(TextWrapping.Wrap, network.TextWrapping);
                 Assert.Equal(TextTrimming.None, network.TextTrimming);
                 Assert.True(network.ActualHeight > read.ActualHeight);
-                var check = Elements<Ellipse>(consent).Where(e => e.Width == 14).Last();
+                var check = Elements<Ellipse>(consent).Last(e => e.ActualWidth is > 13 and < 15);
                 var difference = check.TranslatePoint(new Point(), consent).Y - network.TranslatePoint(new Point(), consent).Y;
                 Assert.InRange(difference, 0, 4);
             }
