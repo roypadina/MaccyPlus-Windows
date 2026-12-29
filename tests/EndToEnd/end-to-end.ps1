@@ -175,8 +175,8 @@ try {
     $null = [EndToEnd.Native]::SetForegroundWindow($form.Handle)
     $form.Activate(); $null = $box.Focus()
     Check 'The sample window has the keyboard' (Wait-For { [EndToEnd.Native]::GetForegroundWindow() -eq $form.Handle } 5)
-    $started = @(Get-Process MaccyPlus)[0].Id
-    $popupHasKeys = { $owner = [uint32]0; $null = [EndToEnd.Native]::GetWindowThreadProcessId([EndToEnd.Native]::GetForegroundWindow(), [ref]$owner); $owner -eq $started }
+    $started = @((Get-Process MaccyPlus).Id)  # the plugin worker has the same name
+    $popupHasKeys = { $owner = [uint32]0; $null = [EndToEnd.Native]::GetWindowThreadProcessId([EndToEnd.Native]::GetForegroundWindow(), [ref]$owner); $started -contains $owner }
     Send-Keys $win, $alt, $c
     Check 'Win+Alt+C opens the pop-up' (Wait-For $popupHasKeys 5)
     Wait-Quiet 1
