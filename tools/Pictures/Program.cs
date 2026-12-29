@@ -44,13 +44,3 @@ internal static class Program
     }
 }
 
-// Replace these two stubs with the popup and Settings picture classes when those parts land.
-internal static class PopupPictures
-{
-    public static int Save(string folder, bool dark, IReadOnlySet<string> only, double scale) => 0;
-}
-
-internal static class SettingsPictures
-{
-    public static int Save(string folder, bool dark, IReadOnlySet<string> only, double scale) => 0;
-}
