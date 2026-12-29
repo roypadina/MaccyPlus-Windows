@@ -24,6 +24,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     private readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
     private readonly HotKeys? hotKeys;
     private readonly PasteWatch? pasteWatch;
+    private readonly IDisposable? settingsWatcher;
     private readonly CancellationTokenSource quit = new();
     private readonly HttpClient http = NtfyProvider.CreateHttpClient();
     private sealed record ActionMatch(IReadOnlyList<ClipContent> Contents, string? SourceApp,
@@ -74,6 +75,14 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         Store.DeleteFailed += () => Notices.Show("Some history data could not be deleted.");
         services.Clipboard.Changed += ClipboardChanged;
         if (pasteWatch is not null) pasteWatch.Pasted += Pasted;
+        if (!services.Preview)
+        {
+            settingsWatcher = Settings.Watch(reload => OnUi(() =>
+            {
+                if (!IsEnding) reload();
+            }));
+            Settings.ReloadIfChanged();
+        }
     }
 
     // ---- Parts ----
@@ -92,6 +101,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     public ProviderRegistry Registry { get; } = new();
     public PluginManager Plugins { get; }
     public SourceApps Apps { get; } = new();
+    public string? ResolveApp(string? app) => BuiltinProviders.ResolveApp(services.Shell, app);
     public KitParts Kit { get; }
     public PasteStack? Stack { get; private set; }
 
@@ -104,17 +114,20 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     /// <summary>What an update has to wait for, in words the user reads.</summary>
     public string? BusyWith => running.Count > 0 ? "an action is still running" : pasting > 0 ? "a paste is still running" : SettingsWindow.BusyWith ?? ItemEditorWindow.BusyWith;
 
-    /// <summary>Why nothing is recorded now; null: copies are recorded.</summary>
+    private bool RecordingPaused => Settings.Broken || Settings.Current.IgnoreEvents;
+
+    /// <summary>The current recording status or a privacy settings problem.</summary>
     public string? NotRecording => Settings.Broken ? "MaccyPlus can't read its settings, so nothing is recorded." :
-        !Settings.Current.IgnoreEvents ? null :
-        Settings.Current.IgnoreOnlyNextEvent ? "The next copy will not be recorded." : "MaccyPlus is turned off. New copies are not recorded.";
+        Settings.Current.IgnoreEvents
+            ? Settings.Current.IgnoreOnlyNextEvent ? "The next copy will not be recorded." : "MaccyPlus is turned off. New copies are not recorded."
+            : Settings.IgnorePatternProblem;
 
     // ---- Start and end ----
 
     public async Task Start(StartOptions options, Action stopAccepting)
     {
         stopTaking = stopAccepting;
-        tray = new PDTray(Theme.Tray(NotRecording is not null), TrayClick, TrayMenu);
+        tray = new PDTray(Theme.Tray(RecordingPaused), TrayClick, TrayMenu);
         ShowTray();
         ApplyShortcuts();
         ServePipe();
@@ -158,11 +171,15 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         if (IsEnding) return;
         IsEnding = true;
         stopTaking?.Invoke();
+        settingsWatcher?.Dispose();
         Intake.Dispose();
+        Engine.CancelPending();
         quit.Cancel();
-        if (Settings.Current.ClearOnQuit && !Settings.Broken)
+        EndStack();
+        var preferences = Settings.ReadForQuit();
+        if (preferences.ClearOnQuit)
         {
-            if (Settings.Current.ClearSystemClipboard)
+            if (preferences.ClearSystemClipboard)
             {
                 try { services.Clipboard.Clear().WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult(); }
                 catch (Exception e) when (e is TimeoutException or System.ComponentModel.Win32Exception or InvalidOperationException
@@ -173,7 +190,6 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
             }
             History.Clear();
         }
-        EndStack();
     }
 
     public void Dispose()
@@ -227,8 +243,8 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         ShowTray();
     }
 
-    private async Task<bool> PutText(string text, bool keepLocal, uint onlyIf) =>
-        !IsEnding && await services.Clipboard.Write([ClipContent.OfText(text)], OwnWrite.ActionResult, keepLocal, onlyIf, quit.Token) is not null;
+    private async Task<bool> PutText(string text, bool keepLocal, uint onlyIf, CancellationToken stop) =>
+        !IsEnding && await services.Clipboard.Write([ClipContent.OfText(text)], OwnWrite.ActionResult, keepLocal, onlyIf, stop) is not null;
 
     public async Task<bool> CopyText(string text) =>
         !IsEnding && await services.Clipboard.Write([ClipContent.OfText(text)], OwnWrite.ActionResult, keepLocal: false, stop: quit.Token) is not null;
@@ -332,8 +348,10 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
             Notices.Show("This clip's stored data is damaged, so it was not copied.");
             return null;
         }
-        var sequence = await services.Clipboard.Write(contents, OwnWrite.Picked, clip.KeepLocal, onlyIf,
-            stop.CanBeCanceled ? stop : quit.Token);
+        var token = stop.CanBeCanceled ? stop : quit.Token;
+        var sequence = inHistory
+            ? await services.Clipboard.WritePicked(contents, clip.Id, clip.KeepLocal, onlyIf, token)
+            : await services.Clipboard.Write(contents, OwnWrite.Picked, clip.KeepLocal, onlyIf, token);
         if (sequence is null && !IsEnding && !stop.IsCancellationRequested &&
             (onlyIf is null || onlyIf == services.Clipboard.Sequence))
             Notices.Show("Another program is using the clipboard. Try again.");
@@ -454,6 +472,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     /// <summary>Clears unpinned clips, or all of them. The caller has asked the user.</summary>
     public async Task Clear(bool all)
     {
+        Engine.CancelPending();
         EndStack();
         if (all) History.ClearAll();
         else History.Clear();
@@ -507,8 +526,9 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         var copy = Intake.Current;
         var recent = Settings.Current.ShowRecentCopyInMenuBar && copy.Sequence == services.Clipboard.Sequence && copy.ClipId is { } id
             ? History.Find(id)?.Title : null;
-        tray.Tip = NotRecording is not null ? "MaccyPlus, turned off" : recent is { Length: > 0 } ? recent : "MaccyPlus";
-        tray.Icon = Theme.Tray(NotRecording is not null);
+        tray.Tip = RecordingPaused ? "MaccyPlus, turned off" : Settings.IgnorePatternProblem is not null
+            ? "MaccyPlus, check ignore patterns" : recent is { Length: > 0 } ? recent : "MaccyPlus";
+        tray.Icon = Theme.Tray(RecordingPaused);
     }
 
     // ---- Changes ----
@@ -563,9 +583,9 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     /// <summary>The command line changed a file.</summary>
     private void Reload()
     {
-        Settings.Reload();
+        Settings.ReloadIfChanged();
         Rules.Reload();
-        ReloadPlugins();
+        Plugins.ReloadIfChanged();
     }
 
     IReadOnlyList<Clip> IHistoryCommands.All => History.Items;

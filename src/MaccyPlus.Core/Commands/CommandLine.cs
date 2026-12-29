@@ -372,7 +372,7 @@ public static class CommandLine
         private void Poke()
         {
             if (history?.Poke().GetAwaiter().GetResult() == false)
-                error.WriteLine("Changes were saved, but the running MaccyPlus app did not acknowledge the reload.");
+                error.WriteLine("Changes were saved, but MaccyPlus did not acknowledge the reload in this Windows session.");
         }
 
         private JsonNode ReadInput(string[] args)

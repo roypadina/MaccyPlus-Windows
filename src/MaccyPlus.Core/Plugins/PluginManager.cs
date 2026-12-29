@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 
 namespace MaccyPlus.Core;
 
@@ -15,7 +16,7 @@ public sealed class PluginManager : IDisposable
     private readonly bool watch;
     private readonly Dictionary<Uri, MarketplaceListing> indexes = [];
     private IReadOnlyList<PluginPackage> packages = [];
-    private PluginSession[] sessions = [];
+    private readonly ConditionalWeakTable<PluginPackage, PluginPackage> runtimeProblems = new();
     private FileChangeWatcher? watcher;
     private FileStamp stamp;
     private PluginSettings? observedSettings;
@@ -41,7 +42,13 @@ public sealed class PluginManager : IDisposable
     /// <summary>May be raised on any thread.</summary>
     public event EventHandler? Changed;
     public CapabilityManager Capabilities { get; }
-    public IReadOnlyList<PluginPackage> Packages { get { lock (gate) return packages; } }
+    public IReadOnlyList<PluginPackage> Packages
+    {
+        get
+        {
+            lock (gate) return packages.Select(package => runtimeProblems.TryGetValue(package, out var problem) ? problem : package).ToArray();
+        }
+    }
     public IReadOnlyDictionary<Uri, string> RefreshProblems { get { lock (gate) return refreshProblems; } }
 
     public IReadOnlyList<MarketplaceListing> Marketplaces
@@ -250,8 +257,7 @@ public sealed class PluginManager : IDisposable
                 if (!loaded) return;
                 loaded = false;
                 registry.RemovePlugins();
-                foreach (var session in sessions) session.Dispose();
-                sessions = [];
+                loader.Reset();
                 packages = [];
             }
         }
@@ -281,10 +287,7 @@ public sealed class PluginManager : IDisposable
     {
         try { store.Recover(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ActionException) { }
-        var result = loader.Load(registry, store, settings);
-        foreach (var session in sessions) session.Dispose();
-        packages = result.Packages;
-        sessions = result.Sessions;
+        packages = loader.Load(registry, store, settings);
         var addresses = store.Addresses(settings);
         foreach (var address in indexes.Keys.Where(address => !addresses.Contains(address)).ToArray())
             indexes.Remove(address);
@@ -306,8 +309,8 @@ public sealed class PluginManager : IDisposable
         {
             // A reload may have already retired the session that reported this error.
             if (!packages.Any(item => ReferenceEquals(item, package))) return;
-            packages = packages.Select(item => ReferenceEquals(item, package)
-                ? item with { State = PluginState.Problem, Problem = message } : item).ToArray();
+            if (runtimeProblems.TryGetValue(package, out var previous) && previous.Problem == message) return;
+            runtimeProblems.AddOrUpdate(package, package with { State = PluginState.Problem, Problem = message });
         }
         Changed?.Invoke(this, EventArgs.Empty);
     }
@@ -341,8 +344,7 @@ public sealed class PluginManager : IDisposable
             if (disposed) return;
             disposed = true;
             registry.RemovePlugins();
-            foreach (var session in sessions) session.Dispose();
-            sessions = [];
+            loader.Reset();
             packages = [];
             if (ownsResolver) resolver.Dispose();
         }

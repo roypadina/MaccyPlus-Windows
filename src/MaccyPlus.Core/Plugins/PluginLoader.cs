@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Security.Cryptography;
 
 namespace MaccyPlus.Core;
 
@@ -17,17 +18,21 @@ internal sealed class PluginLoader(Version appVersion, PluginLaunch launch, Time
         .Where(name => name.StartsWith(EmbeddedRoot, StringComparison.Ordinal) && name.EndsWith("/plugin.json", StringComparison.Ordinal))
         .Order(StringComparer.Ordinal).ToArray();
 
-    private sealed record Candidate(PluginPackage Package, PluginManifest? Manifest, Func<string, string>? Script);
+    private sealed record Candidate(PluginPackage Package, PluginManifest? Manifest, Func<string, string>? Script,
+        string? ManifestDigest = null);
 
-    internal sealed record LoadResult(PluginPackage[] Packages, PluginSession[] Sessions);
-    private sealed record ProviderRegistration(IConditionProvider? Condition, IActionProvider? Action);
+    private sealed record ProviderRegistration(ProviderDescriptor Descriptor, IConditionProvider? Condition, IActionProvider? Action);
+    private sealed record ActivePackage(PluginPackage Package, string ManifestDigest, Dictionary<string, string?> Scripts,
+        PluginSession? Session, IReadOnlyList<ProviderRegistration> Providers);
 
-    internal LoadResult Load(ProviderRegistry registry, MarketplaceStore store, PluginSettings settings)
+    private Dictionary<(ProviderSource Source, string Key, string Id), ActivePackage> active = [];
+
+    internal PluginPackage[] Load(ProviderRegistry registry, MarketplaceStore store, PluginSettings settings)
     {
         var bundled = Bundled.Select(ReadBundled).ToArray();
         var reserved = ReservedIds(registry, bundled);
         var packages = new List<PluginPackage>();
-        var sessions = new List<PluginSession>();
+        var next = new Dictionary<(ProviderSource, string, string), ActivePackage>();
         var providers = new Dictionary<(ProviderKind, string), ProviderRegistration>();
 
         foreach (var candidate in bundled.Concat(Scan(store.InstalledDirectory, store))
@@ -40,14 +45,13 @@ internal sealed class PluginLoader(Version appVersion, PluginLaunch launch, Time
                 packages.Add(package);
                 continue;
             }
-            var caps = package.Capabilities;
             var enabled = !settings.Disabled.Contains(manifest.Id);
             var problem = package.Source.Kind != SourceKind.Bundled && UsesReservedId(manifest, reserved)
                 ? "The package uses a reserved package or provider id." : null;
             var state = problem is not null ? PluginState.Problem
                 : !enabled ? PluginState.Disabled
-                : caps.Except(CapabilityManager.Get(settings, package.SourceKey, manifest.Id)).Any() ? PluginState.NeedsConsent
-                : PluginState.Loaded;
+                : package.Capabilities.Except(CapabilityManager.Get(settings, package.SourceKey, manifest.Id)).Any()
+                    ? PluginState.NeedsConsent : PluginState.Loaded;
             package = package with { Enabled = enabled, State = state, Problem = problem };
             if (state != PluginState.Loaded)
             {
@@ -55,51 +59,78 @@ internal sealed class PluginLoader(Version appVersion, PluginLaunch launch, Time
                 continue;
             }
 
-            var scripts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var registrations = new List<(ProviderDescriptor Descriptor, IConditionProvider? Condition, IActionProvider? Action)>();
-            PluginSession? session = null;
-            for (var i = 0; i < manifest.Providers.Count; i++)
+            var key = (package.Source, package.SourceKey, manifest.Id);
+            if (!next.TryGetValue(key, out var loaded))
             {
-                var spec = manifest.Providers[i];
-                var descriptor = package.Providers[i];
-                try
-                {
-                    if (spec.Engine == ProviderEngine.Declarative)
-                    {
-                        var action = spec.Kind == ProviderKind.Action ? new DeclarativeEngine.Action(descriptor, spec.Declarative) : null;
-                        var condition = spec.Kind == ProviderKind.Condition
-                            ? new DeclarativeEngine.Condition(descriptor, spec.Declarative, sourceApp) : null;
-                        registrations.Add((descriptor, condition, action));
-                    }
-                    else
-                    {
-                        var entry = spec.Entry!;
-                        if (!scripts.TryGetValue(entry, out var script)) scripts.Add(entry, script = candidate.Script!(entry));
-                        session ??= new PluginSession(manifest.Id, package.SourceKey, launch, clock,
-                            message => runtimeProblem(package, message));
-                        var action = spec.Kind == ProviderKind.Action
-                            ? new PluginSession.Action(descriptor, session, entry, script, spec.Function ?? "transform") : null;
-                        var condition = spec.Kind == ProviderKind.Condition
-                            ? new PluginSession.Condition(descriptor, session, entry, script, spec.Function ?? "matches") : null;
-                        registrations.Add((descriptor, condition, action));
-                    }
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or ActionException)
-                {
-                    problem = "A JavaScript entry is missing, unsafe, or invalid.";
-                }
+                var scripts = ReadScripts(candidate);
+                if (!active.TryGetValue(key, out loaded) || loaded.ManifestDigest != candidate.ManifestDigest ||
+                    !scripts.SequenceEqual(loaded.Scripts))
+                    loaded = Register(package, manifest, candidate.ManifestDigest!, scripts);
+                next.Add(key, loaded);
             }
-            if (session is not null) sessions.Add(session);
-            if (problem is not null) package = package with { State = PluginState.Problem, Problem = problem };
-            packages.Add(package);
-            foreach (var registration in registrations)
-                providers[(registration.Descriptor.Kind, registration.Descriptor.Id)] =
-                    new(registration.Condition, registration.Action);
+            packages.Add(loaded.Package);
+            foreach (var provider in loaded.Providers)
+                providers[(provider.Descriptor.Kind, provider.Descriptor.Id)] = provider;
         }
 
         registry.ReplacePlugins(providers.Values.Select(item => item.Condition).OfType<IConditionProvider>(),
             providers.Values.Select(item => item.Action).OfType<IActionProvider>());
-        return new(packages.ToArray(), sessions.ToArray());
+        foreach (var (key, package) in active)
+            if (!next.TryGetValue(key, out var replacement) || !ReferenceEquals(package, replacement))
+                package.Session?.Dispose();
+        active = next;
+        return packages.ToArray();
+    }
+
+    private static Dictionary<string, string?> ReadScripts(Candidate candidate)
+    {
+        var scripts = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var spec in candidate.Manifest!.Providers)
+        {
+            if (spec.Engine != ProviderEngine.JavaScript || scripts.ContainsKey(spec.Entry!)) continue;
+            try { scripts.Add(spec.Entry!, candidate.Script!(spec.Entry!)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or ActionException)
+            {
+                scripts.Add(spec.Entry!, null);
+            }
+        }
+        return scripts;
+    }
+
+    private ActivePackage Register(PluginPackage package, PluginManifest manifest, string digest, Dictionary<string, string?> scripts)
+    {
+        if (scripts.ContainsValue(null))
+            package = package with { State = PluginState.Problem, Problem = "A JavaScript entry is missing, unsafe, or invalid." };
+        var providers = new List<ProviderRegistration>();
+        PluginSession? session = null;
+        for (var i = 0; i < manifest.Providers.Count; i++)
+        {
+            var spec = manifest.Providers[i];
+            var descriptor = package.Providers[i];
+            if (spec.Engine == ProviderEngine.Declarative)
+            {
+                var action = spec.Kind == ProviderKind.Action ? new DeclarativeEngine.Action(descriptor, spec.Declarative) : null;
+                var condition = spec.Kind == ProviderKind.Condition
+                    ? new DeclarativeEngine.Condition(descriptor, spec.Declarative, sourceApp) : null;
+                providers.Add(new(descriptor, condition, action));
+            }
+            else if (scripts[spec.Entry!] is { } script)
+            {
+                session ??= new PluginSession(manifest.Id, package.SourceKey, launch, clock, message => runtimeProblem(package, message));
+                var action = spec.Kind == ProviderKind.Action
+                    ? new PluginSession.Action(descriptor, session, spec.Entry!, script, spec.Function ?? "transform") : null;
+                var condition = spec.Kind == ProviderKind.Condition
+                    ? new PluginSession.Condition(descriptor, session, spec.Entry!, script, spec.Function ?? "matches") : null;
+                providers.Add(new(descriptor, condition, action));
+            }
+        }
+        return new(package, digest, scripts, session, providers);
+    }
+
+    internal void Reset()
+    {
+        foreach (var package in active.Values) package.Session?.Dispose();
+        active.Clear();
     }
 
     internal bool IsReserved(PluginManifest manifest, ProviderRegistry registry) =>
@@ -207,12 +238,13 @@ internal sealed class PluginLoader(Version appVersion, PluginLaunch launch, Time
     {
         try
         {
-            var manifest = PluginManifest.Parse(read(), appVersion);
+            var bytes = read();
+            var manifest = PluginManifest.Parse(bytes, appVersion);
             if (expectedId is not null && !string.Equals(expectedId, manifest.Id, StringComparison.OrdinalIgnoreCase))
                 return Bad(source, key, expectedId, "The installed package id does not match its folder.");
             var package = new PluginPackage(manifest.Id, manifest.Name, manifest.Version, source, key, true,
                 PluginState.Loaded, null, manifest.Descriptors(source), manifest.Capabilities ?? []);
-            return new(package, manifest, script);
+            return new(package, manifest, script, Convert.ToHexString(SHA256.HashData(bytes)));
         }
         catch (PluginManifestException ex) { return Bad(source, key, expectedId, ex.Message); }
         catch (ActionException ex) { return Bad(source, key, expectedId, ex.Message); }

@@ -92,5 +92,41 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.True(store.Current.IgnoreEvents);
     }
 
+    [Fact]
+    public void QuitReadsCurrentPolicyAndKeepsTheLastGoodPolicyDuringAReadFailure()
+    {
+        var store = new SettingsStore(folder, new TestLog());
+        var editor = new SettingsStore(folder, new TestLog());
+        Assert.True(editor.Update(s => s with { ClearOnQuit = true, ClearSystemClipboard = true }));
+        Assert.True(store.ReadForQuit().ClearOnQuit);
+        using (FileLock.Take(PathTo(".lock"), TimeSpan.Zero))
+        {
+            var policy = store.ReadForQuit();
+            Assert.True(store.Broken);
+            Assert.True(policy.ClearOnQuit);
+            Assert.True(policy.ClearSystemClipboard);
+        }
+
+        Assert.True(editor.Update(s => s with { ClearOnQuit = false }));
+        Assert.False(store.ReadForQuit().ClearOnQuit);
+        Assert.False(store.Broken);
+    }
+
+    [Fact]
+    public async Task TheWatcherReportsExternalSettingsAndInvalidPatterns()
+    {
+        var store = new SettingsStore(folder, new TestLog());
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Changed += () => changed.TrySetResult();
+        using var watcher = store.Watch(run => run());
+        File.WriteAllText(PathTo(), """{"ignoreRegexp":["[","example:secret"]}""");
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.False(store.Broken);
+        Assert.NotNull(store.IgnorePatternProblem);
+        Assert.Empty(CopyFilter.Contents([ClipContent.OfText("example:secret")], store.Current).Contents);
+        Assert.Single(CopyFilter.Contents([ClipContent.OfText("ordinary")], store.Current).Contents);
+    }
+
     public void Dispose() => Directory.Delete(folder, true);
 }

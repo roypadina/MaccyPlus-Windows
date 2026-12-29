@@ -57,6 +57,6 @@ public sealed class CommandApprovals(string folder, IProtector protector)
     }
 
     private static string Digest(string script) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(script)));
-    private static string AppDigest(string app) => "app:" + Digest(app);
+    private static string AppDigest(string app) => "resolved-app:" + Digest(app.ToUpperInvariant());
     private sealed record Document(string Format, Dictionary<Guid, string> Approvals);
 }

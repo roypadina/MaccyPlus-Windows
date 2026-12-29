@@ -9,6 +9,30 @@ public sealed class ClipStoreTests : IDisposable
     private readonly TestLog log = new();
 
     [Fact]
+    public void DeleteReportsFailureWhenMetadataIsGoneButThePayloadIsStillPresent()
+    {
+        var settings = new SettingsStore(folder, new TestLog());
+        var store = new ClipStore(folder, new TestProtector(), new TestLog());
+        using var history = new History(store, settings, TimeProvider.System, new TestLog());
+        var clip = history.Add([ClipContent.OfText(new string('a', 70_000))]);
+        var payload = Assert.Single(Directory.GetFiles(folder, "*.data"));
+        File.Move(payload, payload + ".held");
+        Directory.CreateDirectory(payload);
+
+        Assert.False(history.Delete(clip.Id));
+        Assert.Empty(history.Items);
+        Assert.Empty(Directory.GetFiles(folder, "*.clip"));
+        Assert.Single(Directory.GetFiles(folder, "*.clip.deleting"));
+
+        Directory.Delete(payload);
+        File.Move(payload + ".held", payload);
+        var reopened = new ClipStore(folder, new TestProtector(), new TestLog());
+        Assert.Empty(reopened.Load());
+        Assert.False(File.Exists(payload));
+        Assert.Empty(Directory.GetFiles(folder, "*.clip.deleting"));
+    }
+
+    [Fact]
     public void DamagedClipAndItsPotentialPayloadSurviveSubsequentLoads()
     {
         var store = new ClipStore(folder, protector, log);

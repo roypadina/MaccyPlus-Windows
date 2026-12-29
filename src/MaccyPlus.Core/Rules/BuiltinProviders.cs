@@ -122,6 +122,12 @@ public static partial class BuiltinProviders
         }
     }
 
+    public static string? ResolveApp(IShell shell, string? app)
+    {
+        if (string.IsNullOrWhiteSpace(app)) return null;
+        return shell.ResolveApp(TerminalApps.ProgramName(app));
+    }
+
     internal sealed class OpenInAppProvider(CommandApprovals approvals, IShell shell, PathPolicy paths) : IActionProvider
     {
         public ProviderDescriptor Descriptor => OpenInApp;
@@ -133,22 +139,36 @@ public static partial class BuiltinProviders
         {
             stop.ThrowIfCancellationRequested();
             var app = RuleJson.Text(parameters, "bundleID");
-            if (input.Automatic && (id is null || string.IsNullOrWhiteSpace(app) || !approvals.IsAppApproved(id.Value, app)))
-                throw new ActionException("Look at this rule in Settings first");
             if (string.IsNullOrWhiteSpace(app)) throw new ActionException("Choose an application in Settings");
-            app = TerminalApps.ProgramName(app);
-            if (input.Automatic && app.IndexOfAny(['\\', '/', ':', '%', '~']) >= 0)
-                app = paths.Resolve(app, true) ?? throw UnsafePath();
+
             if (input.Files.Count > 0)
             {
                 var files = input.Files.Select(file => paths.Resolve(file, input.Automatic) ?? throw UnsafePath()).ToArray();
-                foreach (var file in files) shell.OpenInApp(file, app);
+                foreach (var file in files) Open(file);
             }
             else if (PathPolicy.Kind(input.Text) != WindowsPathKind.None)
-                shell.OpenInApp(paths.First(input) ?? throw UnsafePath(), app);
+                Open(paths.First(input) ?? throw UnsafePath());
             else
-                shell.OpenInApp(CheckedUrl(AsUrl(input.Text), input.Automatic).AbsoluteUri, app);
+                Open(CheckedUrl(AsUrl(input.Text), input.Automatic).AbsoluteUri);
             return Task.FromResult<ActionOutcome>(new ActionOutcome.SideEffect());
+
+            void Open(string value)
+            {
+                stop.ThrowIfCancellationRequested();
+                if (!input.Automatic)
+                {
+                    shell.OpenInApp(value, TerminalApps.ProgramName(app));
+                    return;
+                }
+
+                var program = TerminalApps.ProgramName(app);
+                if (program.IndexOfAny(['\\', '/', ':', '%', '~']) >= 0)
+                    program = paths.Resolve(program, true) ?? throw UnsafePath();
+                if (id is null || shell.ResolveApp(program) is not { } target || !approvals.IsAppApproved(id.Value, target))
+                    throw new ActionException("Look at this rule in Settings first");
+                stop.ThrowIfCancellationRequested();
+                shell.OpenResolvedApp(value, target);
+            }
         }
     }
 

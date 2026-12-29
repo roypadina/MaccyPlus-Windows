@@ -134,9 +134,9 @@ public sealed class History : IDisposable
     {
         var requested = ids.ToHashSet();
         var present = items.Where(clip => requested.Contains(clip.Id)).Select(clip => clip.Id).ToHashSet();
-        var removed = Remove(present);
+        var (removed, complete) = Remove(present);
         if (removed > 0) Changed?.Invoke();
-        return removed > 0 && removed == present.Count;
+        return complete > 0 && complete == present.Count;
     }
 
     public void Clear()
@@ -229,11 +229,11 @@ public sealed class History : IDisposable
         return true;
     }
 
-    private int Remove(HashSet<Guid> ids)
+    private (int Removed, int Complete) Remove(HashSet<Guid> ids)
     {
-        if (ids.Count == 0) return 0;
-        var deleted = store.Delete(ids);
-        return items.RemoveAll(clip => deleted.Contains(clip.Id));
+        if (ids.Count == 0) return default;
+        var deleted = store.Delete(ids, out var removed);
+        return (items.RemoveAll(clip => removed.Contains(clip.Id)), deleted.Count);
     }
 
     private IEnumerable<Clip> Pinned() => items.Where(clip => clip.IsPinned).OrderBy(clip => clip.PinOrder);

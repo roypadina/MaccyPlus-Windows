@@ -3,6 +3,20 @@ namespace MaccyPlus.Core.Tests;
 public class SettingsBridgeTests
 {
     [Fact]
+    public void InvalidPrivacyPatternDoesNotReplaceSavedPatterns()
+    {
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var bridge = new SettingsBridge(folder, new RuleLog());
+            bridge.SetSetting("ignoreRegexp", """["example"]""");
+            Assert.Throws<ActionException>(() => bridge.SetSetting("ignoreRegexp", """["["]"""));
+            Assert.Equal("""["example"]""", bridge.GetSetting("ignoreRegexp")!.ToJsonString());
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
     public void TheCommandLineChangesTheFilesTheAppReads()
     {
         var folder = Directory.CreateTempSubdirectory("maccyplus-bridge").FullName;

@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Text.RegularExpressions;
+using System.Runtime.CompilerServices;
 
 namespace MaccyPlus.Core;
 
@@ -14,6 +15,23 @@ public sealed record FilteredCopy(IReadOnlyList<ClipContent> Contents, CopyIgnor
 
 public static class CopyFilter
 {
+    private sealed record IgnorePatterns(IReadOnlyList<Regex> Patterns, bool Invalid);
+    private static readonly ConditionalWeakTable<AppSettings, IgnorePatterns> PatternCache = new();
+
+    public static bool HasInvalidPatterns(AppSettings settings) => Patterns(settings).Invalid;
+
+    private static IgnorePatterns Patterns(AppSettings settings) => PatternCache.GetValue(settings, static preferences =>
+    {
+        var patterns = new List<Regex>();
+        var invalid = false;
+        foreach (var pattern in preferences.IgnoreRegexp)
+        {
+            try { patterns.Add(new Regex(pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100))); }
+            catch (ArgumentException) { invalid = true; }
+        }
+        return new(patterns, invalid);
+    });
+
     private static readonly IReadOnlySet<ClipFormat> NoFormats = Array.Empty<ClipFormat>().ToFrozenSet();
     private static readonly FrozenDictionary<string, ClipFormat> Formats = new Dictionary<string, ClipFormat>
     {
@@ -71,17 +89,12 @@ public static class CopyFilter
                 if (value is null) return new([], CopyIgnoreReason.Format);
                 text.Add(value);
             }
-            foreach (var pattern in settings.IgnoreRegexp)
+            try
             {
-                if (pattern is null) continue;
-                try
-                {
-                    var regex = new Regex(pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100));
-                    if (text.Any(regex.IsMatch)) return new([], CopyIgnoreReason.Format);
-                }
-                catch (RegexMatchTimeoutException) { return new([], CopyIgnoreReason.Format); }
-                catch (ArgumentException) { }
+                if (Patterns(settings).Patterns.Any(regex => text.Any(regex.IsMatch)))
+                    return new([], CopyIgnoreReason.Format);
             }
+            catch (RegexMatchTimeoutException) { return new([], CopyIgnoreReason.Format); }
         }
 
         return wanted.Count == 0

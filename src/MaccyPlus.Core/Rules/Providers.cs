@@ -135,7 +135,11 @@ public sealed class ProviderRegistry
                 .Where(p => p.Descriptor.PluginId is not null).Select(p => p.Descriptor.Id)).ToBuilder();
             foreach (var provider in conditions) nextConditions.TryAdd(provider.Descriptor.Id, provider);
             foreach (var provider in actions) nextActions.TryAdd(provider.Descriptor.Id, provider);
+            if (SameProviders(providers.Conditions, nextConditions) && SameProviders(providers.Actions, nextActions)) return;
             providers = new(nextConditions.ToImmutable(), nextActions.ToImmutable());
         }
     }
+
+    private static bool SameProviders<T>(IReadOnlyDictionary<string, T> current, IDictionary<string, T> next) where T : class =>
+        current.Count == next.Count && current.All(item => next.TryGetValue(item.Key, out var provider) && ReferenceEquals(item.Value, provider));
 }

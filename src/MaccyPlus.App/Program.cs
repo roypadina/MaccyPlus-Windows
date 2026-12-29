@@ -55,7 +55,8 @@ internal static class Program
         });
         if (instance is null) return options.Action == StartAction.Cleanup ? 1 : 0;
         own.SetResult(instance);
-        if (options.Action == StartAction.Quit) return 0;
+        if (options.Action == StartAction.Quit)
+            return FileLock.IsHeld(Path.Combine(FileLog.DataDirectory, "instance.lock")) ? 1 : 0;
 
         Directory.CreateDirectory(FileLog.DataDirectory);
         using var dataLock = ClaimDataFolder(options);

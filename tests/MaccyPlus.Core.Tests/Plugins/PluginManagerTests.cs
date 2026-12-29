@@ -12,6 +12,50 @@ public sealed class PluginManagerTests
     private const string DemoAction = "example.demo.action";
 
     [Fact]
+    public async Task AnUnchangedJavaScriptPackageKeepsItsSessionAcrossReloads()
+    {
+        using var root = new PluginTestFolder();
+        root.Write("local/plugin.json", """
+            {"id":"com.example.counter","name":"Example","version":"1","description":"Example",
+             "providers":[{"id":"example.counter","name":"Example","description":"Example","kind":"condition",
+             "engine":"javascript","entry":"main.js"}]}
+            """);
+        root.Write("local/main.js", "let calls = 0; function matches() { return ++calls === 1; }");
+        var registry = new ProviderRegistry();
+        var store = new MarketplaceStore(Path.Combine(root.Path, "data"));
+        var launches = 0;
+        using var manager = new PluginManager(registry, store, (_, _) => false, (_, _) =>
+        {
+            Interlocked.Increment(ref launches);
+            return new PluginHostTests.TestHost();
+        }, watch: false);
+        manager.AddFolder(Path.Combine(root.Path, "local"));
+
+        var active = Assert.IsAssignableFrom<IConditionProvider>(registry.Condition("example.counter"));
+        Assert.True(await active.Evaluate(PluginHostTests.Input("normal"), []));
+        manager.Reload();
+        Assert.Same(active, registry.Condition("example.counter"));
+
+        using (store.Lock())
+        {
+            var settings = store.ReadSettings();
+            settings.Disabled.Add("com.example.unrelated");
+            store.WriteSettings(settings);
+        }
+        manager.ReloadIfChanged();
+        Assert.Same(active, registry.Condition("example.counter"));
+        Assert.False(await active.Evaluate(PluginHostTests.Input("normal"), []));
+        Assert.Equal(1, launches);
+
+        root.Write("local/main.js", "function matches() { return true; }");
+        manager.Reload();
+        var reloaded = Assert.IsAssignableFrom<IConditionProvider>(registry.Condition("example.counter"));
+        Assert.NotSame(active, reloaded);
+        Assert.True(await reloaded.Evaluate(PluginHostTests.Input("normal"), []));
+        Assert.Equal(2, launches);
+    }
+
+    [Fact]
     public async Task AnUpdateThatFailsIntegrityOrConsentKeepsTheOldFiles()
     {
         using var root = new PluginTestFolder();
@@ -121,7 +165,7 @@ public sealed class PluginManagerTests
         var copy = new CurrentCopy(1, CopyState.Taken, Contents: [ClipContent.OfText("sample")]);
         var writes = new List<string>();
         var engine = new ActionEngine(rules, registry, new TestShell(), new Notices(), new RuleLog(), TimeProvider.System,
-            () => Task.FromResult(copy), (text, _, _) =>
+            () => Task.FromResult(copy), (text, _, _, _) =>
             {
                 writes.Add(text);
                 return Task.FromResult(true);

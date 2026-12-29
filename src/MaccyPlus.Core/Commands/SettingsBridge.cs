@@ -113,6 +113,8 @@ public sealed class SettingsBridge(string folder, ILog log)
             AppSettings next;
             try { next = fields.Deserialize<AppSettings>(Json)!; }
             catch (JsonException) { throw WrongType(key); }
+            if (key == "ignoreRegexp" && CopyFilter.HasInvalidPatterns(next))
+                throw new ActionException("An ignore pattern is invalid.");
             var normalized = next.Normalize();
             if (!JsonNode.DeepEquals(Preferences(next)[key], Preferences(normalized)[key]))
                 throw OutOfRange(key);
