@@ -1,0 +1,220 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace MaccyPlus.Core.Tests;
+
+public sealed class ActionEngineTests : IDisposable
+{
+    private readonly string folder = Directory.CreateTempSubdirectory("mpw-engine-").FullName;
+    private readonly Clock clock = new();
+    private readonly ProviderRegistry registry = new();
+    private readonly RuleStore store;
+    private readonly Notices notices = new();
+    private readonly List<(string, bool, uint)> writes = [];
+    private CurrentCopy current = new(1, CopyState.Nothing);
+    private int sent;
+    private Func<PluginInput, Task<ActionOutcome>>? send;
+
+    public ActionEngineTests()
+    {
+        registry.Add(new Condition());
+        registry.Add(new Provider(input => { sent++; return send?.Invoke(input) ?? Task.FromResult<ActionOutcome>(new ActionOutcome.SideEffect()); }));
+        store = new(folder, new TestProtector(), new TestLog());
+        store.Update(rules =>
+        {
+            rules.Clear();
+            rules.Add(new ActionRule
+            {
+                Conditions = [new() { Provider = "test.always" }],
+                Actions = [new() { Provider = "builtin.ntfy" }],
+                AutoRunDefault = true,
+            });
+        });
+    }
+
+    [Fact]
+    public async Task OwnWritesNtfyOwnerAndEquivalentLineEndingsAreSkipped()
+    {
+        var engine = Engine();
+        await engine.NewCopy(Copy(1, "first") with { Own = OwnWrite.Picked });
+        await engine.NewCopy(Copy(2, "first") with { Own = OwnWrite.ActionResult });
+        await engine.NewCopy(Copy(3, "first") with { KeepLocal = true });
+        await engine.NewCopy(Copy(4, "a\r\nb") with { OwnerApp = "NtfyBar.exe" });
+        await engine.NewCopy(Copy(5, "a\nb") with { SourceApp = "editor.exe" });
+        Assert.Equal(0, sent);
+        clock.Now += TimeSpan.FromMinutes(10);
+        await engine.NewCopy(Copy(6, "a\nb"));
+        await engine.NewCopy(Copy(7, "a\r\nb"));
+        Assert.Equal(1, sent);
+    }
+
+    [Fact]
+    public async Task ImagePixelsAreComparedAcrossEncodings()
+    {
+        var engine = Engine();
+        await engine.NewCopy(Image(1, CompressionLevel.NoCompression) with { OwnerApp = "NtfyBar.exe" });
+        await engine.NewCopy(Image(2, CompressionLevel.SmallestSize));
+        Assert.Equal(0, sent);
+        clock.Now += TimeSpan.FromMinutes(10);
+        await engine.NewCopy(Image(3, CompressionLevel.SmallestSize));
+        Assert.Equal(1, sent);
+    }
+
+    [Fact]
+    public async Task DifferentCopiesProceedConcurrentlyAndFailedSendCanBeRetried()
+    {
+        var engine = Engine();
+        var pending = new TaskCompletionSource<ActionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        send = input => input.Text == "one" ? pending.Task : Task.FromResult<ActionOutcome>(new ActionOutcome.SideEffect());
+        var first = engine.NewCopy(Copy(1, "one"));
+        await engine.NewCopy(Copy(2, "two"));
+        await engine.NewCopy(Copy(3, "one"));
+        Assert.Equal(2, sent);
+        pending.SetException(new ActionException("Could not send"));
+        await first;
+        send = null;
+        await engine.NewCopy(Copy(4, "one"));
+        Assert.Equal(3, sent);
+        Assert.Equal(1, notices.Beeps);
+    }
+
+    [Fact]
+    public async Task ShortcutUsesOnlyCurrentCopyAndSendsEvenAfterAutomaticSend()
+    {
+        var engine = Engine();
+        current = Copy(1, "one");
+        await engine.NewCopy(current);
+        await engine.RunActionForCurrent(store.Rules[0].Actions[0].Id);
+        Assert.Equal(2, sent);
+        current = current with { State = CopyState.Ignored };
+        await engine.RunDefaultForCurrent();
+        Assert.Equal(2, sent);
+        Assert.Contains("The last copy was marked private, so nothing was sent", notices.Messages);
+    }
+
+    [Fact]
+    public async Task ManualSendAlsoSuppressesALaterAutomaticEcho()
+    {
+        var engine = Engine();
+        current = Copy(1, "example");
+        await engine.RunDefaultForCurrent();
+        await engine.NewCopy(Copy(2, "example"));
+        Assert.Equal(1, sent);
+        await engine.RunDefaultForCurrent();
+        Assert.Equal(2, sent);
+    }
+
+    [Fact]
+    public async Task ReplacementUsesOriginalSequenceAndKeepLocal()
+    {
+        var engine = Engine();
+        var pending = new TaskCompletionSource<ActionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        send = _ => pending.Task;
+        current = Copy(8, "old") with { KeepLocal = true };
+        var run = engine.RunDefaultForCurrent();
+        current = Copy(9, "new");
+        pending.SetResult(new ActionOutcome.Replace("replacement"));
+        await run;
+        Assert.Equal(new[] { ("replacement", true, 8u) }, writes);
+    }
+
+    [Fact]
+    public async Task EmptyConditionsNeverMatchAndOnlyOneAutoRuleRuns()
+    {
+        var engine = Engine();
+        store.Update(rules =>
+        {
+            var rule = rules[0];
+            rules.Insert(0, rule with { Id = Guid.NewGuid(), Conditions = [] });
+            rules.Add(rule with { Id = Guid.NewGuid() });
+        });
+        current = Copy(1, "one");
+        await engine.NewCopy(current);
+        Assert.Equal(1, sent);
+        var clip = new Clip { Contents = current.Contents! };
+        Assert.Equal(2, (await engine.Matching(clip)).Count);
+        Assert.Single(await engine.Resolve(clip));
+    }
+
+    private ActionEngine Engine() => new(store, registry, new TestShell(), notices, new TestLog(), clock,
+        () => Task.FromResult(current), (text, keepLocal, seq) =>
+        {
+            writes.Add((text, keepLocal, seq));
+            return Task.FromResult(seq == current.Sequence);
+        }, contents => Encoding.UTF8.GetString(contents[0].Data()!));
+
+    private static CurrentCopy Copy(uint sequence, string text) => new(sequence, CopyState.Taken, Contents: [ClipContent.OfText(text)]);
+
+    private static CurrentCopy Image(uint sequence, CompressionLevel compression)
+    {
+        // Two PNG encodings of the same red pixel.
+        using var png = new MemoryStream();
+        png.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
+        Chunk("IHDR", [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+        using var bytes = new MemoryStream();
+        using (var zlib = new ZLibStream(bytes, compression, leaveOpen: true)) zlib.Write(new byte[] { 0, 255, 0, 0, 255 });
+        Chunk("IDAT", bytes.ToArray());
+        Chunk("IEND", []);
+        return new(sequence, CopyState.Taken, Contents: [new ClipContent(ClipFormat.Image, png.ToArray())]);
+
+        void Chunk(string name, byte[] payload)
+        {
+            Span<byte> length = stackalloc byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(length, payload.Length);
+            var type = Encoding.ASCII.GetBytes(name);
+            png.Write(length);
+            png.Write(type);
+            png.Write(payload);
+            var crc = uint.MaxValue;
+            foreach (var b in type.Concat(payload))
+            {
+                crc ^= b;
+                for (var i = 0; i < 8; i++) crc = (crc >> 1) ^ ((crc & 1) == 1 ? 0xedb88320u : 0);
+            }
+            BinaryPrimitives.WriteUInt32BigEndian(length, ~crc);
+            png.Write(length);
+        }
+    }
+
+    public void Dispose() => Directory.Delete(folder, recursive: true);
+
+    private sealed class Condition : IConditionProvider
+    {
+        public ProviderDescriptor Descriptor { get; } = new("test.always", "Always", "", null, ProviderKind.Condition,
+            ProviderEngine.Native, [], [], new(SourceKind.Builtin));
+        public ValueTask<bool> Evaluate(PluginInput input, JsonObject parameters, CancellationToken stop = default) => new(true);
+    }
+
+    private sealed class Provider(Func<PluginInput, Task<ActionOutcome>> send) : IActionProvider
+    {
+        public ProviderDescriptor Descriptor { get; } = NtfyProvider.Info;
+        public Task<ActionOutcome> Run(PluginInput input, JsonObject parameters, CancellationToken stop = default) => send(input);
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = DateTimeOffset.UnixEpoch;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+}
+
+internal sealed class Notices : INotices
+{
+    public int Beeps { get; private set; }
+    public List<string> Messages { get; } = [];
+    public void Show(string text) => Messages.Add(text);
+    public void Beep() => Beeps++;
+}
+
+internal sealed class TestShell : IShell
+{
+    public List<string> Opened { get; } = [];
+    public List<(string Script, string Input)> Commands { get; } = [];
+    public void OpenUrl(Uri url) => Opened.Add(url.OriginalString);
+    public void OpenInApp(string fileOrUrl, string app) => Opened.Add(fileOrUrl);
+    public void Reveal(string path) => Opened.Add(path);
+    public void OpenFile(string path) => Opened.Add(path);
+    public Task RunCommand(string script, string text, CancellationToken stop) { Commands.Add((script, text)); return Task.CompletedTask; }
+}
