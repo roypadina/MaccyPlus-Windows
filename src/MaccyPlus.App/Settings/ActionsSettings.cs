@@ -138,8 +138,8 @@ internal sealed partial class SettingsPages
             new PDGroup("Conditions", [.. conditions]),
             new PDGroup("Actions", "The top action is the default.", null, [.. actions]),
             new PDGroup("", new PDToggle("Run automatically", rule.AutoRunDefault,
-                on => EditRule(rule.Id, latest => latest with { AutoRunDefault = on }),
-                "Run the default action automatically when a matching value is copied.")),
+                on => EditAndShow(rule.Id, latest => latest with { AutoRunDefault = on }),
+                "Run the default action automatically when a matching value is copied."), AllowApp(rule)),
             new PDGroup("", DefaultShortcut()));
     }
 
@@ -191,7 +191,12 @@ internal sealed partial class SettingsPages
             })));
 
         var fields = Fields(descriptor, action.Params, 300,
-            (key, value) => EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, key, value) })).ToList();
+            (key, value) =>
+            {
+                if (EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, key, value) }) &&
+                    action.Provider == BuiltinProviders.OpenInAppId && key == "bundleID" && model.ResolveApp(value) is { } target)
+                    Approve(action.Id, target); // chosen here by the user
+            }).ToList();
         if (action.Provider == BuiltinProviders.NtfyId) fields.Add(Password(ruleId, action));
         if (action.Provider == BuiltinProviders.RunCommandId) fields.Add(Command(ruleId, action).Margin(-16, 0, -16, 0));
         fields.Add(Shortcut("Shortcut", action.Shortcut,
@@ -199,6 +204,19 @@ internal sealed partial class SettingsPages
             "Runs this action on the current clip, regardless of rules.").Margin(-16, 0, -16, 0));
         return V(0, header, InsetRows(fields, indent: 32, leadingDivider: true));
     }
+
+    /// <summary>A rule from a file or the command line starts no program by itself before the user has seen which one.</summary>
+    private PDLine? AllowApp(ActionRule rule)
+    {
+        if (!rule.AutoRunDefault || rule.Actions.FirstOrDefault() is not { Provider: BuiltinProviders.OpenInAppId } action ||
+            model.ResolveApp(Parameter(action.Params, "bundleID")) is not { } target ||
+            model.Approvals.IsAppApproved(action.Id, target)) return null;
+        return new("This rule may not start a program by itself yet", target,
+            Small("Allow This App", () => { if (Approve(action.Id, target)) ShowRule(); }));
+    }
+
+    private bool Approve(Guid actionId, string app) =>
+        Try(() => model.Approvals.ApproveApp(actionId, app), "This app could not be approved.");
 
     private IEnumerable<ProviderDescriptor> Providers(ProviderKind kind) =>
         (kind == ProviderKind.Action

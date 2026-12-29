@@ -156,6 +156,27 @@ public sealed class SettingsPagesTests
     }
 
     [Fact]
+    public void AnImportedRuleStartsAProgramByItselfOnlyAfterTheUserSawIt()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            var action = new ActionConfig { Provider = BuiltinProviders.OpenInAppId, Params = new() { ["bundleID"] = "sample.exe" } };
+            var rule = new ActionRule { Name = "Open by itself", AutoRunDefault = true, Actions = [action] };
+            sample.Model.Rules.Update(rules => { rules.Clear(); rules.Add(rule); });
+            using var settings = new SettingsPages(sample.Model, page: "Actions", rule: rule.Id);
+            using var view = new HiddenView(settings.Pages, 1010, 1200);
+            const string target = @"C:\Program Files\Sample\sample.exe";
+            Assert.False(sample.Model.Approvals.IsAppApproved(action.Id, target));
+            Assert.Contains(target, Ui.Words(settings.Pages));
+            Ui.Find<PDButton>(settings.Pages, "Allow This App").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Ui.Pump();
+            Assert.True(sample.Model.Approvals.IsAppApproved(action.Id, target));
+            Assert.DoesNotContain(target, Ui.Words(settings.Pages));
+        });
+    }
+
+    [Fact]
     public void MarketplaceAddressEnablesAddOnlyWhenValidAndTerminalListScrolls()
     {
         Ui.Run(() =>

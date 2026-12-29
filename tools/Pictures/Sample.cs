@@ -184,6 +184,8 @@ internal sealed class SampleShell : IShell
     public List<string> Done { get; } = [];
     public void OpenUrl(Uri url) => Done.Add($"url {url}");
     public void OpenInApp(string fileOrUrl, string app) => Done.Add($"app {app} {fileOrUrl}");
+    public string? ResolveApp(string app) => $@"C:\Program Files\Sample\{app}";
+    public void OpenResolvedApp(string fileOrUrl, string app) => OpenInApp(fileOrUrl, app);
     public void Reveal(string path) => Done.Add($"reveal {path}");
     public void OpenFile(string path) => Done.Add($"file {path}");
     public Task RunCommand(string script, string text, CancellationToken stop) { Done.Add($"command {script}"); return Task.CompletedTask; }

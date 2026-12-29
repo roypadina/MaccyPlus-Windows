@@ -45,8 +45,7 @@ public sealed record AppSettings
     public ImmutableArray<string> IgnoredApps { get; init; } = [];
     public ImmutableArray<string> IgnoreRegexp { get; init; } = [];
     public ImmutableArray<string> IgnoredFormats { get; init; } =
-        ["Pasteboard generator type", "com.agilebits.onepassword", "com.typeit4me.clipping",
-         "de.petermaurer.TransientPasteboardType", "net.antelle.keeweb"];
+        ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"];
     public ImmutableArray<SavedKind> SavedKinds { get; init; } = [SavedKind.Files, SavedKind.Images, SavedKind.Text];
     public bool SuppressClearAlert { get; init; }
     public WindowSize WindowSize { get; init; } = new(450, 800);
