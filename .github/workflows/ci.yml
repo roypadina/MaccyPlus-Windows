@@ -57,6 +57,14 @@ jobs:
           dotnet test tests/MaccyPlus.App.Tests -c Release --no-build --filter "FullyQualifiedName~SetupTests|FullyQualifiedName~ThePackagedHost|FullyQualifiedName~AnOversizedFrame"
           exit $LASTEXITCODE
 
+      - name: The real app on a desktop, from a copy to ntfy
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -STA -File tests/EndToEnd/end-to-end.ps1 -Program $env:LOCALAPPDATA/Programs/MaccyPlus -Shots desktop
+          exit $LASTEXITCODE
+
       - name: Pictures
         if: ${{ !cancelled() }}
         timeout-minutes: 5
@@ -67,3 +75,10 @@ jobs:
         with:
           name: pictures
           path: pictures
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: desktop
+          path: desktop
+          if-no-files-found: ignore
