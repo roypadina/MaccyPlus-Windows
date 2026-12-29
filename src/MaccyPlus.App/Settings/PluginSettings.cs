@@ -1,4 +1,7 @@
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Shapes;
 using MaccyPlus.Core;
 using Microsoft.Win32;
 using PadinaDesign;
@@ -15,8 +18,10 @@ internal sealed partial class SettingsPages
 
     private UIElement Plugins()
     {
-        var builtIn = new PDGroup("Built-in", "Core conditions and actions that ship with MaccyPlus. Always available.", null);
-        var installed = new PDGroup("Plugins", "Providers supplied by installed plugin packages, grouped by package.", null);
+        var builtInCount = Text("", PDFont.SmallStrong, PDColor.SecondaryInk).Margin(0, 0, 12);
+        var installedCount = Text("", PDFont.SmallStrong, PDColor.SecondaryInk).Margin(0, 0, 12);
+        var builtIn = new PDGroup("Built-in", "Core conditions and actions that ship with MaccyPlus. Always available.", builtInCount);
+        var installed = new PDGroup("Plugins", "Providers supplied by installed plugin packages, grouped by package.", installedCount);
         var markets = new PDGroup("Marketplaces");
         var available = new PDGroup("Available plugins");
         var folders = new PDGroup("Local folders (dev)");
@@ -44,21 +49,28 @@ internal sealed partial class SettingsPages
         void FillPage()
         {
             var descriptors = Providers(ProviderKind.Condition).Concat(Providers(ProviderKind.Action));
-            var builtins = descriptors.Where(d => d.Source.Kind == SourceKind.Builtin && Matches(d.Name, d.Description))
-                .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).Select(ProviderRow).ToArray();
-            builtIn.Set(builtins.Length > 0 ? builtins : [new PDNothing("No built-in providers match your search.")]);
+            var builtins = descriptors.Where(d => d.Source.Kind == SourceKind.Builtin && d.Id != BuiltinProviders.RunShortcutId)
+                .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+            var builtInRows = builtins.Where(d => Matches(d.Name, d.Description))
+                .Select(d => ProviderRow(d).Margin(16, 0, 16, 0)).ToArray();
+            builtInCount.Text = $"{builtins.Length}";
+            builtIn.Set(builtInRows.Length > 0 ? builtInRows : [new PDNothing("No built-in providers match your search.")]);
             var packages = model.Plugins.Packages;
-            var packageRows = packages.Where(p => Matches(p.Name, p.Problem ?? "") || p.Providers.Any(d => Matches(d.Name, d.Description)))
-                .OrderBy(p => p.Name, StringComparer.CurrentCultureIgnoreCase).SelectMany(PackageRows).ToArray();
+            var indices = pictureMarketplaces ?? model.Plugins.Marketplaces;
+            var packageRows = packages.Select(p => (Package: p, Description: PackageDescription(p, indices)))
+                .Where(p => Matches(p.Package.Name, p.Description) || Matches("", p.Package.Problem ?? "") ||
+                    p.Package.Providers.Select(WindowsProviderWords).Any(d => Matches(d.Name, d.Description)))
+                .OrderBy(p => p.Package.Name, StringComparer.CurrentCultureIgnoreCase)
+                .Select(p => PackageRow(p.Package, p.Description)).ToArray();
+            installedCount.Text = $"{packages.Count}";
             installed.Set(packageRows.Length > 0 ? packageRows :
                 [new PDNothing(pluginFilter.Length == 0 ? "No plugins installed yet. Browse a marketplace below to add some." : "No installed plugins match your search.")]);
 
-            var indices = pictureMarketplaces ?? model.Plugins.Marketplaces;
             var addresses = pictureMarketplaces?.Select(listing => listing.Address).ToArray() ?? PluginRead(() => model.Plugins.MarketplaceAddresses);
             var marketRows = addresses.Select(address => (UIElement)MarketplaceRow(address, indices.FirstOrDefault(index => index.Address == address))).ToList();
             marketRows.Add(Buttons(
-                PluginButton("Refresh", () => _ = RefreshMarkets(), "Check for available plugins"),
-                PluginButton("Add marketplace…", () => ShowSheet("Add marketplace", 470, MarketplaceSheet), glyph: PDGlyph.Add),
+                PluginButton("Refresh", () => _ = RefreshMarkets(), "Check for available plugins", PDGlyph.Refresh),
+                PluginButton("Add marketplace…", () => ShowSheet("Add marketplace", 470, close => MarketplaceSheet(close)), glyph: PDGlyph.Add),
                 PluginButton("Reload Plugins", () => Try(model.Plugins.Reload, "Plugins could not be loaded."), "Read installed plugins and local folders again")));
             markets.Set([.. marketRows]);
 
@@ -90,62 +102,86 @@ internal sealed partial class SettingsPages
     private bool Matches(string title, string detail) => title.Contains(pluginFilter, StringComparison.CurrentCultureIgnoreCase) ||
         detail.Contains(pluginFilter, StringComparison.CurrentCultureIgnoreCase);
 
-    private UIElement ProviderRow(ProviderDescriptor provider)
-    {
-        var unsupported = provider.Id == BuiltinProviders.RunShortcutId ? " Apple Shortcuts is unavailable on Windows." : "";
-        return new PDBlock(V(4,
-            new PDFlow(6, Text(provider.Name, PDFont.BodyStrong, wrap: true),
-                new PDPill(provider.Kind.ToString(), provider.Kind == ProviderKind.Action ? "\uE945" : PDGlyph.Search,
-                    provider.Kind == ProviderKind.Action ? PDRole.News : PDRole.Quiet),
-                Text(provider.Engine.ToString(), PDFont.Small, PDColor.SecondaryInk), ProviderInfo(provider)),
-            Text(provider.Description + unsupported, PDFont.Small, PDColor.SecondaryInk, wrap: true)));
-    }
-
-    private IEnumerable<UIElement> PackageRows(PluginPackage package)
-    {
-        var source = package.Source.Kind switch
-        {
-            SourceKind.Bundled => "Bundled with MaccyPlus",
-            SourceKind.Marketplace when package.Source.IsVerified => "MaccyPlus Official Marketplace",
-            SourceKind.Marketplace => "Marketplace",
-            _ => "Local folder",
-        };
-        var detail = string.Join(" · ", new[] { source, package.Version }.Where(word => !string.IsNullOrEmpty(word)));
-        if (package.Source.Kind == SourceKind.Local && package.Source.Payload is { } path) detail += $"\n{path}";
-        if (package.Source.Kind == SourceKind.Marketplace && Uri.TryCreate(package.SourceKey, UriKind.Absolute, out var address))
-            detail += $"\n{address.AbsoluteUri}";
-        var controls = new PDFlow(6, Verified(package.Source.IsVerified),
-            package.State == PluginState.NeedsConsent ? PluginButton("Review Permissions", () => ReviewPackage(package)) : null,
-            package.Source.Kind == SourceKind.Marketplace && package.Id is { } id
-                ? PluginButton("Uninstall", () =>
-                {
-                    if (PDWindow.Ask(owner, "Uninstall plugin?", $"Uninstall {package.Name}?", "Uninstall", danger: true))
-                        Try(() => model.Plugins.Uninstall(id), "The plugin could not be uninstalled.");
-                }) : null);
-        var row = new PDLine(package.Name, detail, controls);
-        row.Problem = package.Problem ?? (package.State == PluginState.NeedsConsent
-            ? "This plugin needs your permission before it can run." : "");
-        yield return row;
-        if (package.Id is { } packageId)
-        {
-            var on = new PDToggle($"Enable {package.Name}", package.Enabled, value =>
+    private static ProviderDescriptor WindowsProviderWords(ProviderDescriptor provider) =>
+        provider.Id == "com.maccyplus.terminal-source" && provider.Source.Kind == SourceKind.Bundled
+            ? provider with
             {
-                if (!Try(() => model.Plugins.SetEnabled(packageId, value), "The plugin could not be changed."))
-                    fillPluginPage?.Invoke();
-            }) { IsEnabled = !pluginBusy };
-            yield return on;
-        }
-        foreach (var provider in package.Providers.Where(d => Matches(package.Name, "") || Matches(d.Name, d.Description)))
-            yield return ProviderRow(provider);
+                Description = "Matches text copied from a known terminal, such as Windows Terminal, PowerShell, or Warp.",
+                LongHelp = "Matches the copy source against your Terminal apps list. Pair it with Soft-wrapped text to unwrap only command output.",
+            }
+            : provider;
+
+    private FrameworkElement ProviderRow(ProviderDescriptor provider)
+    {
+        var about = ProviderInfo(provider);
+        if (about is not null) about.Width = 18;
+        return V(0,
+            new PDFlow(8, Words(provider.Name, PDFont.BodyStrong),
+                new PDPill(provider.Kind.ToString(), provider.Kind == ProviderKind.Action ? "\uE945" : PDGlyph.Filter,
+                    provider.Kind == ProviderKind.Action ? PDRole.News : PDRole.Quiet),
+                Text(provider.Engine == ProviderEngine.JavaScript ? "JavaScript" : provider.Engine.ToString(), PDFont.Small, PDColor.SecondaryInk), about),
+            Words(provider.Description, PDFont.Small, PDColor.SecondaryInk).Margin(0, 0, 0, 3)).Margin(0, 3, 0, 3);
     }
 
-    private PDLine MarketplaceRow(Uri address, MarketplaceListing? listing)
+    private static string PackageDescription(PluginPackage package, IReadOnlyList<MarketplaceListing> indices) => package.Source.Kind switch
+    {
+        SourceKind.Bundled => SettingsPackageText.BundledDescription(package.Id),
+        SourceKind.Marketplace => indices.FirstOrDefault(index => index.Address.AbsoluteUri == package.SourceKey)?.Index.Plugins
+            .FirstOrDefault(entry => string.Equals(entry.Id, package.Id, StringComparison.OrdinalIgnoreCase))?.Description ?? "",
+        _ => "",
+    };
+
+    private FrameworkElement PackageRow(PluginPackage package, string description)
+    {
+        var bundled = package.Source.Kind == SourceKind.Bundled;
+        var marketplace = package.Source.Kind == SourceKind.Marketplace;
+        var source = bundled ? "Bundled" : marketplace ? "Installed" : "Local";
+        var heading = new PDFlow(8, Words(package.Name, PDFont.BodyStrong), new PDPill(source, PDGlyph.Folder, PDRole.Quiet),
+            package.Source.IsVerified || bundled ? null : Verified(false));
+        var enable = package.Id is { } packageId ? Check($"Enable {package.Name}", package.Enabled, value =>
+        {
+            if (!Try(() => model.Plugins.SetEnabled(packageId, value), "The plugin could not be changed."))
+                fillPluginPage?.Invoke();
+        }) : null;
+        if (enable is not null) enable.IsEnabled = !pluginBusy;
+        var controls = new PDFlow(8, enable,
+            package.State == PluginState.NeedsConsent ? PluginButton("Review Permissions", () => ReviewPackage(package)) : null,
+            (marketplace || bundled && package.Enabled) && package.Id is { } id ? PluginButton("Uninstall", () =>
+            {
+                if (PDWindow.Ask(owner, "Uninstall plugin?", $"Uninstall {package.Name}?", "Uninstall", danger: true))
+                    Try(() => model.Plugins.Uninstall(id), "The plugin could not be uninstalled.");
+            }, glyph: PDGlyph.Delete) : null);
+        var problem = package.Problem ?? (package.State == PluginState.NeedsConsent
+            ? "This plugin needs your permission before it can run." : "");
+        var path = package.Source.Kind == SourceKind.Local ? package.Source.Payload :
+            marketplace && Uri.TryCreate(package.SourceKey, UriKind.Absolute, out var address) ? address.AbsoluteUri : null;
+        var header = V(3, PackageHeading(heading, controls),
+            description.Length > 0 ? Words(description, PDFont.Small, PDColor.SecondaryInk) : null,
+            path is not null ? Words(path, PDFont.Small, PDColor.SecondaryInk) : null,
+            problem.Length > 0 ? ProblemLine(problem) : null).Margin(16, 5, 16, 4);
+        var providers = package.Providers.Select(WindowsProviderWords)
+            .Where(d => Matches(package.Name, description) || Matches(d.Name, d.Description)).Select(ProviderRow).ToArray();
+        return V(0, header, providers.Length == 0 ? null : InsetRows(providers, indent: 32, leadingDivider: true));
+    }
+
+    private static Grid PackageHeading(PDFlow title, PDFlow actions)
+    {
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(actions, 1);
+        return new Grid
+        {
+            ColumnDefinitions = { new() { Width = new GridLength(3, GridUnitType.Star) }, new() { Width = new GridLength(2, GridUnitType.Star) } },
+            Children = { title, actions },
+        };
+    }
+
+    private PDLine MarketplaceRow(Uri address, MarketplaceListing? listing, string? problem = null)
     {
         var official = address == MarketplaceResolver.OfficialAddress;
         var row = new PDLine(listing?.Index.Name ?? (official ? "MaccyPlus Official Marketplace" : "Marketplace"), address.AbsoluteUri,
-            new PDFlow(6, official ? Verified(true) : null, !official ? PluginButton("Remove",
+            new PDFlow(6, Verified(official), !official ? PluginButton("Remove",
                 () => Try(() => model.Plugins.RemoveMarketplace(address), "The marketplace could not be removed.")).Named("Remove marketplace") : null));
-        if (refreshedIndexes && listing is null && !pluginBusy) row.Problem = "This marketplace could not be loaded.";
+        row.Problem = problem ?? (refreshedIndexes && listing is null && !pluginBusy ? "This marketplace could not be loaded." : "");
         return row;
     }
 
@@ -156,15 +192,17 @@ internal sealed partial class SettingsPages
         var sameSource = bundled || installed?.SourceKey == listing.Address.AbsoluteUri;
         var update = !bundled && sameSource && Version.TryParse(entry.Version, out var next) &&
             Version.TryParse(installed?.Version, out var current) && next > current;
-        UIElement action = installed is null || update
-            ? PluginButton(update ? "Update" : "Install", () => _ = Install(listing, entry))
-            : new PDPill(sameSource ? "Installed" : "Installed from another source", PDGlyph.Check, PDRole.Done);
+        UIElement action = bundled && installed is { Enabled: false }
+            ? PluginButton("Install", () => Try(() => model.Plugins.SetEnabled(entry.Id, true), "The plugin could not be installed."))
+            : installed is null || update
+                ? PluginButton(update ? "Update" : "Install", () => _ = Install(listing, entry))
+                : new PDPill(sameSource ? "Installed" : "Installed from another source", PDGlyph.Check, PDRole.Done);
         return new PDLine(entry.Name, $"{entry.Description}\n{listing.Index.Name} · {entry.Version}",
-            new PDFlow(6, Verified(listing.IsVerified), action));
+            new PDFlow(6, listing.IsVerified ? null : Verified(false), action));
     }
 
     private static PDPill Verified(bool verified) => new(verified ? "Verified" : "Unverified",
-        verified ? PDGlyph.Check : PDGlyph.Warning, verified ? PDRole.Done : PDRole.Waiting);
+        verified ? PDGlyph.Check : PDGlyph.Warning, verified ? PDRole.Ready : PDRole.Turn);
 
     private PDButton PluginButton(string label, Action click, string tip = "", string? glyph = null)
     {
@@ -239,47 +277,75 @@ internal sealed partial class SettingsPages
 
     internal static FrameworkElement ConsentSheet(string name, IReadOnlyList<Capability> permissions, bool install, Action allow, Action cancel)
     {
-        var rows = permissions.Select(permission => new PDLine(permission switch
+        var ink = PDColor.RoleInk(PDRole.Turn);
+        var rows = permissions.Distinct().OrderBy(permission => permission.ToString(), StringComparer.Ordinal).Select(permission =>
         {
-            Capability.FileRead => "Read files from your PC.",
-            Capability.FileWrite => "Write or modify files on your PC.",
-            Capability.Network => "Send the text you run it on, which may include passwords, over the network.",
-            _ => "Store data persistently on your PC.",
-        }, glyph: PDGlyph.Check)).ToArray();
-        return new PDSetupSheet($"“{name}” requests permissions",
-            install ? "If you install this plugin, it will be able to do the following." : "If you allow this plugin, it will be able to do the following.",
-            new PDGroup("", rows),
+            var words = Words(permission switch
+            {
+                Capability.FileRead => "Read files from your PC.",
+                Capability.FileWrite => "Write or modify files on your PC.",
+                Capability.Network => "Send the text you run it on, which may include passwords, over the network.",
+                _ => "Store data persistently on your PC.",
+            }, PDFont.Body);
+            var mark = new Grid
+            {
+                Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false,
+                Children =
+                {
+                    new Ellipse { StrokeThickness = 1 }.Color(Shape.StrokeProperty, ink),
+                    Icon(PDGlyph.Check, 9, ink),
+                },
+            }.Margin(0, 2, 8);
+            return Fill(words, left: mark);
+        }).ToArray();
+        return Sheet($"“{name}” requests permissions",
+            install ? "If you install this plugin, it will be able to:" : "If you allow this plugin, it will be able to:",
+            V(6, rows),
             [Small("Cancel", cancel).Cancel(), new PDButton(install ? "Install anyway" : "Allow", allow, "", PDButtonKind.Filled)],
-            sign: new PDSign(PDRole.Waiting, PDGlyph.Warning, 36));
+            sign: new PDSign(PDRole.Turn, PDGlyph.Shield, 36));
     }
 
-    internal FrameworkElement MarketplaceSheet(Action close)
+    internal FrameworkElement MarketplaceSheet(Action close, string initialAddress = "")
     {
-        var field = new PDField("Marketplace URL", "", _ => { }, "https://example.com/marketplace.json", width: 240, mono: true);
+        const string invalid = "That doesn't look like a valid URL.";
+        var field = Entry("Marketplace URL", initialAddress, "https://example.com/marketplace.json", _ => { });
+        var error = ProblemLine("", out var errorText);
         PDButton add = null!;
         add = new PDButton("Add", async () =>
         {
-            if (!Uri.TryCreate(field.Box.Text.Trim(), UriKind.Absolute, out var address) || address.Scheme != Uri.UriSchemeHttps ||
-                address.Host.Length == 0 || address.UserInfo.Length != 0)
-            {
-                field.Problem = "Enter a valid HTTPS URL.";
-                return;
-            }
-
-            add.IsEnabled = false;
-            field.IsEnabled = false;
-            field.Problem = "";
-            var saved = await PluginWork("Adding marketplace…", async stop => await model.Plugins.AddMarketplace(address, stop));
+            if (!Address(out var address)) return;
+            add.IsEnabled = field.IsEnabled = false;
+            ShowProblem("");
+            var saved = await PluginWork("Adding marketplace…", async stop => await model.Plugins.AddMarketplace(address!, stop));
             if (saved) close();
             else
             {
-                field.IsEnabled = add.IsEnabled = true;
-                field.Problem = pluginStatus;
+                field.IsEnabled = true;
+                add.IsEnabled = Address(out _);
+                ShowProblem(pluginStatus);
             }
         }, "", PDButtonKind.Filled).Default();
-        return new PDSetupSheet("Add marketplace", "Enter the URL of a marketplace.json index.",
-            new PDGroup("", field), [Small("Cancel", close).Cancel(), add],
-            sign: new PDSign(PDRole.News, "\uE774", 36));
+        field.TextChanged += (_, _) => Validate();
+        field.Loaded += (_, _) => field.Focus();
+        Validate();
+        return Sheet("Add marketplace", "Enter the URL of a marketplace.json index.",
+            V(6, field, error), [Small("Cancel", close).Cancel(), add], sign: new PDSign(PDRole.News, PDGlyph.Globe, 36));
+
+        bool Address(out Uri? address) => Uri.TryCreate(field.Text.Trim(), UriKind.Absolute, out address) &&
+            address.Scheme == Uri.UriSchemeHttps && address.Host.Length > 0 && address.UserInfo.Length == 0;
+
+        void Validate()
+        {
+            add.IsEnabled = Address(out _) && !pluginBusy;
+            ShowProblem(field.Text.Length > 0 && !add.IsEnabled ? invalid : "");
+        }
+
+        void ShowProblem(string text)
+        {
+            errorText.Text = text;
+            error.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetItemStatus(field, text);
+        }
     }
 
     private void AddFolder()

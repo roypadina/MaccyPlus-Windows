@@ -23,11 +23,7 @@ internal sealed partial class SettingsPages
         var note = modifierNote = Text(ModifierWords(s), PDFont.Small, PDColor.SecondaryInk, wrap: true);
         note.Unloaded += (_, _) => { if (ReferenceEquals(modifierNote, note)) modifierNote = null; };
         return new(
-            new PDGroup("", StartWithWindows()),
-            UpdateSettings.Group(model.Kit.Updater),
-            new PDGroup("", new PDBlock(Small("MaccyPlus Guide", () => model.Kit.Guide.ShowTour(),
-                "A short tour of the history, actions, rules and shortcuts"))),
-            UsageSettings.Group(model.Kit.Usage, "Never what you copied, rule or plugin names, or the apps you use or ignore.", owner),
+            GeneralOptions(),
             new PDGroup("",
                 Shortcut("Open", s.PopupShortcut, value => Set(x => x with { PopupShortcut = value }), new(HotkeyPurpose.Popup),
                     "Press again while holding the modifiers to select the next item. Release the modifiers to confirm."),
@@ -42,22 +38,73 @@ internal sealed partial class SettingsPages
                 Switch("Paste automatically", s.PasteByDefault, (x, on) => x with { PasteByDefault = on }),
                 Switch("Paste without formatting", s.RemoveFormattingByDefault, (x, on) => x with { RemoveFormattingByDefault = on }),
                 new PDBlock(modifierNote)),
-            new PDGroup("", new PDBlock(Small("Notifications and sounds", () => OpenWindowsSettings("ms-settings:notifications"),
-                "Open Windows notification settings"))));
+            new PDGroup("", new PDBlock(new PDButton("Notifications and sounds", () => OpenWindowsSettings("ms-settings:notifications"),
+                "Open Windows notification settings", PDButtonKind.Plain, glyph: PDGlyph.Open)
+                { HorizontalAlignment = HorizontalAlignment.Left }.Color(Control.ForegroundProperty, PDColor.Accent))));
+    }
+
+    private PDGroup GeneralOptions()
+    {
+        var updater = model.Kit.Updater;
+        var usage = model.Kit.Usage;
+        var release = pictureRelease || updater.State.Status != UpdateStatus.Off;
+        var check = Check("Check for updates automatically", updater.CheckAutomatically,
+            on => { if (!pictureRelease) updater.CheckAutomatically = on; });
+        var install = Check("Install updates automatically", updater.InstallAutomatically,
+            on => { if (!pictureRelease) updater.InstallAutomatically = on; });
+        check.IsEnabled = install.IsEnabled = release;
+        var guide = Small("MaccyPlus Guide", () => { if (owner is not null) model.Kit.Guide.ShowTour(); },
+            "A short tour of the history, actions, rules and shortcuts");
+        guide.HorizontalAlignment = HorizontalAlignment.Left;
+        var share = Check("Share anonymous usage data", usage.Enabled,
+            on => { if (!pictureRelease) usage.Enabled = on; });
+        share.IsEnabled = pictureRelease || usage.HasEndpoint;
+        var report = Small("Last Usage Report", ShowLastUsageReport, "See exactly what was sent");
+        report.HorizontalAlignment = HorizontalAlignment.Left;
+        return new PDGroup("",
+            StartWithWindows(),
+            ToggleRow("Check for updates automatically", check),
+            ToggleRow("Install updates automatically", install),
+            release ? null : Note("Updates are off in this build."),
+            new PDBlock(guide) { Padding = new Thickness(16, 4, 16, 4) },
+            V(0, ToggleRow("Share anonymous usage data", share),
+                Words(usage.Explanation("Never what you copied, rule or plugin names, or the apps you use or ignore."),
+                    PDFont.Small, PDColor.SecondaryInk).Margin(16, 0, 16, 4),
+                report.Margin(16, 0, 16, 4)));
+    }
+
+    private void ShowLastUsageReport()
+    {
+        if (owner is null) return;
+        ShowSheet("Last Usage Report", 520, close =>
+        {
+            var report = model.Kit.Usage.LastReport;
+            UIElement body = report is null ? new PDNothing("No usage report has been sent yet.", PDGlyph.Info) : new TextBox
+            {
+                Text = report, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 350,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto, FontFamily = PDFont.MonoFamily,
+            }.Named("Last usage report JSON");
+            return Sheet("Last Usage Report", "", body,
+                [new PDButton("Done", close, "Close (Esc)", PDButtonKind.Filled).Default().Cancel()]);
+        });
     }
 
     private FrameworkElement StartWithWindows()
     {
         const string title = "Start with Windows";
         // Pictures and UI tests do not read or write the real startup entry.
-        if (owner is null) return new PDToggle(title, false, _ => { });
+        if (owner is null) return ToggleRow(title, Check(title, false, _ => { }));
         var start = new SignInStart("MaccyPlus", Environment.ProcessPath!, "--background");
-        PDToggle toggle = null!;
+        CheckBox toggle = null!;
+        var problem = ProblemLine("Start with Windows is turned off in Windows Startup Apps.").Margin(16, 0, 16, 4);
         var changedInWindows = Small("Open Startup Settings…", () => OpenWindowsSettings("ms-settings:startupapps"));
+        changedInWindows.HorizontalAlignment = HorizontalAlignment.Left;
         var state = SignInState.Off;
+        var applying = false;
         Try(() => state = start.State, "The Windows startup setting could not be read.");
-        toggle = new(title, state == SignInState.On, on =>
+        toggle = Check(title, state == SignInState.On, on =>
         {
+            if (applying) return;
             Try(() =>
             {
                 if (on) start.TurnOn();
@@ -67,7 +114,7 @@ internal sealed partial class SettingsPages
             Apply();
         });
         Apply();
-        var group = V(4, toggle, changedInWindows.Margin(16, 0, 16, 7));
+        var group = V(0, ToggleRow(title, toggle), problem, changedInWindows.Margin(16, 0, 16, 4));
 
         // Windows may change its Startup Apps setting while this page is open.
         void OnActivated(object? sender, EventArgs e)
@@ -80,9 +127,11 @@ internal sealed partial class SettingsPages
 
         void Apply()
         {
-            toggle.On = state == SignInState.On;
+            applying = true;
+            toggle.IsChecked = state == SignInState.On;
+            applying = false;
             var off = state == SignInState.SwitchedOffInWindows;
-            toggle.Problem = off ? "Start with Windows is turned off in Windows Startup Apps." : "";
+            problem.Visibility = off ? Visibility.Visible : Visibility.Collapsed;
             changedInWindows.Visibility = off ? Visibility.Visible : Visibility.Collapsed;
         }
     }
