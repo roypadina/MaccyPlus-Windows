@@ -1,0 +1,7 @@
+[submodule "external/PadinaDesignSystem"]
+	path = external/PadinaDesignSystem
+	url = https://github.com/roypadina/PadinaDesignSystem
+[submodule "external/maccyplus"]
+	path = external/maccyplus
+	url = https://github.com/roypadina/maccyplus
+	shallow = true

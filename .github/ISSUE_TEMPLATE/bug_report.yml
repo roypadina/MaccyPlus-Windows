@@ -1,0 +1,35 @@
+name: Bug report
+description: Something isn't working in MaccyPlus for Windows
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Copy some made-up text
+        2. Open the history
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 x64"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MaccyPlus for Windows version and install method
+      placeholder: "2.14.0, built from source"
+    validations:
+      required: true
