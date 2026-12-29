@@ -53,7 +53,9 @@ internal static class PluginFiles
         var full = FullPath(path);
         if (Path.GetDirectoryName(full) is not { } parent) return full;
         parent = Base(parent);
-        var target = Directory.Exists(parent) ? new DirectoryInfo(parent).ResolveLinkTarget(returnFinalTarget: true) : null;
+        // A drive itself is no link, and asking for its target throws.
+        var target = Path.GetDirectoryName(parent) is not null && Directory.Exists(parent)
+            ? new DirectoryInfo(parent).ResolveLinkTarget(returnFinalTarget: true) : null;
         return Path.Combine(target is null ? parent : Base(target.FullName), Path.GetFileName(full));
     }
 

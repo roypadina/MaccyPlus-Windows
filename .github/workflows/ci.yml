@@ -32,6 +32,7 @@ jobs:
         run: dotnet test tests/MaccyPlus.Core.Tests -c Release --no-build
 
       - name: Enable English OCR
+        if: ${{ !cancelled() }}  # one failure must not hide the others
         timeout-minutes: 5
         shell: pwsh
         run: |
@@ -40,12 +41,14 @@ jobs:
           if ($ocr.State -ne 'Installed') { Add-WindowsCapability -Online -Name $name }
 
       - name: Windows tests
+        if: ${{ !cancelled() }}  # one failure must not hide the others
         timeout-minutes: 5
         env:
           MACCYPLUS_TEST_CLIPBOARD: "1"
         run: dotnet test tests/MaccyPlus.App.Tests -c Release --no-build
 
       - name: Published app and plugin worker
+        if: ${{ !cancelled() }}  # one failure must not hide the others
         timeout-minutes: 5
         shell: pwsh
         run: |
