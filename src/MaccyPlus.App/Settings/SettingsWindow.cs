@@ -27,6 +27,13 @@ internal sealed class SettingsWindow : PDWindow
 
     public static string? BusyWith => current?.content.BusyWith;
 
+    internal static bool CommitOpenRuleFields()
+    {
+        if (current is not { } window || window.content.CommitBeforeClosing()) return true;
+        window.Bring();
+        return false;
+    }
+
     public static void Show(AppModel model, string? page = null)
     {
         if (current is not { } window)
@@ -39,12 +46,12 @@ internal sealed class SettingsWindow : PDWindow
         window.Bring();
     }
 
-    private SettingsWindow(AppModel model) : base("MaccyPlus Settings", new Border(), DefaultWidth, DefaultHeight)
+    internal SettingsWindow(AppModel model, string? page = null) : base("MaccyPlus Settings", new Border(), DefaultWidth, DefaultHeight)
     {
         this.model = model;
         placement = Path.Combine(model.DataFolder, "settings-window.txt");
         var saved = ReadPlace();
-        content = new(model, this, saved.Page);
+        content = new(model, this, page ?? saved.Page);
         Content = scroller = new ScrollViewer
         {
             Content = content.Pages,
@@ -67,7 +74,14 @@ internal sealed class SettingsWindow : PDWindow
         SystemParameters.StaticPropertyChanged += SystemChanged;
         Closing += (_, e) =>
         {
-            if (content.HasDraft && !model.IsEnding &&
+            if (!content.CommitBeforeClosing() && (model.IsEnding ||
+                !Ask(this, "Discard unsaved rule fields?", "Review the fields in Settings, or discard the edits and close.",
+                    "Discard Edits", danger: true, no: "Keep Editing")))
+            {
+                e.Cancel = true;
+                return;
+            }
+            if (content.HasCommandDraft && !model.IsEnding &&
                 !Ask(this, "Discard unsaved commands?", "Edited commands will be lost when Settings closes.", "Discard Changes", danger: true))
                 e.Cancel = true;
         };
@@ -174,7 +188,10 @@ internal sealed partial class SettingsPages : IDisposable
     private readonly bool pictureRelease;
     private readonly IReadOnlyDictionary<string, (string Name, string Glyph)>? picturePrograms;
     private readonly CancellationTokenSource closed = new();
+    private FrameworkElement? repairBanner;
     private bool disposed;
+
+    internal Func<string, string, string, bool>? Confirmation { get; init; }
 
     public SettingsPages(AppModel model, Window? owner = null, string page = "General", Guid? rule = null,
         IReadOnlyList<MarketplaceListing>? pictureMarketplaces = null, bool pictureRelease = false,
@@ -187,13 +204,13 @@ internal sealed partial class SettingsPages : IDisposable
         this.picturePrograms = picturePrograms;
         selectedRule = rule;
         Pages = new([
-            new("General", "\uE713", General),
-            new("Storage", "\uE7B8", Storage),
-            new("Appearance", "\uE790", Appearance),
-            new("Ignore", "\uE733", Ignore),
-            new("Advanced", PDGlyph.Gear, Advanced),
-            new("Actions", "\uE945", Actions),
-            new("Plugins", "\uEA86", Plugins),
+            new("General", "\uE713", () => OpenPage(General)),
+            new("Storage", "\uE7B8", () => OpenPage(Storage)),
+            new("Appearance", "\uE790", () => OpenPage(Appearance)),
+            new("Ignore", "\uE733", () => OpenPage(Ignore)),
+            new("Advanced", PDGlyph.Gear, () => OpenPage(Advanced)),
+            new("Actions", "\uE945", () => OpenPage(Actions)),
+            new("Plugins", "\uEA86", () => OpenPage(Plugins)),
         ], page);
         Pages.RowDefinitions.Add(new() { Height = GridLength.Auto });
         Pages.RowDefinitions.Add(new());
@@ -206,9 +223,55 @@ internal sealed partial class SettingsPages : IDisposable
     }
 
     public PDSettings Pages { get; }
-    public bool HasDraft => commandDrafts.Values.Any(draft => draft.IsDirty);
-    public string? BusyWith => HasDraft ? "there are unsaved changes to a command" :
+    internal bool HasCommandDraft => commandDrafts.Values.Any(draft => draft.IsDirty);
+    private bool HasOpenRuleField => ruleFields.Count > 0 || focusedRuleField?.IsKeyboardFocused == true;
+    public bool HasDraft => HasOpenRuleField || HasCommandDraft;
+    public string? BusyWith => HasOpenRuleField ? "a rule field is being edited" : HasCommandDraft ? "there are unsaved changes to a command" :
         pluginBusy ? "a plugin operation is still running" : null;
+
+    internal bool CommitBeforeClosing()
+    {
+        if (CommitRuleFields()) return true;
+        selectedRule = ruleFields.Keys.First().Rule;
+        if (Pages.Open != "Actions" || ruleList?.Selected != selectedRule.ToString()) Pages.Go("Actions");
+        model.Notices.Show("Review the unsaved rule fields in Settings.");
+        return false;
+    }
+
+    private UIElement OpenPage(Func<UIElement> build)
+    {
+        if (ruleDetail is not null && selectedRule is { } previous) CommitRuleFields(previous);
+        ruleList = null;
+        ruleDetail = null;
+        appApproval = null;
+        focusedRuleField = null;
+
+        var body = build();
+        var repair = Small("Repair Settings…", Repair);
+        repair.HorizontalAlignment = HorizontalAlignment.Left;
+        repairBanner = V(5, ProblemLine("MaccyPlus can't read its settings. Recording is off."), repair).Margin(24, 2, 24, 10);
+        UpdateRepairBanner();
+        return Fill(body, top: repairBanner);
+
+        void Repair()
+        {
+            if (!Confirm("Repair Settings?", "MaccyPlus will keep the damaged file and start with new settings. Recording stays off until you turn it on.",
+                "Repair Settings")) return;
+            if (RepairSettings()) Pages.Refresh();
+            else model.Notices.Show("Settings could not be repaired.");
+        }
+    }
+
+    private bool Confirm(string title, string message, string yes) =>
+        Confirmation?.Invoke(title, message, yes) ?? PDWindow.Ask(owner, title, message, yes, danger: true, no: "No");
+
+    private void UpdateRepairBanner()
+    {
+        if (repairBanner is not null) repairBanner.Visibility = model.Settings.Broken ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Join this call to AppModel.RepairSettings when the model's safe repair is available.
+    private static bool RepairSettings() => false;
 
     private void UseSettingsIcons()
     {
@@ -279,6 +342,7 @@ internal sealed partial class SettingsPages : IDisposable
     {
         UpdateShortcutStates();
         UpdateGeneralStatus();
+        UpdateRepairBanner();
     }
 
     private void PluginsChanged(object? sender, EventArgs e) =>

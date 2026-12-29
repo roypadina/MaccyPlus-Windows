@@ -42,8 +42,6 @@ internal sealed partial class SettingsPages
     {
         var s = model.Settings.Current;
         var defaultPosition = new AppSettings().WindowPosition;
-        var reset = PDButton.OnlyIcon(PDGlyph.Undo, "Reset position", () => Set(x => x with { WindowPosition = defaultPosition }),
-            PDButtonKind.Quiet);
         var screens = owner is null
             ? new[] { (0, "Active screen"), (1, "Display 1"), (2, "Display 2") }
             : [(0, "Active screen"), .. System.Windows.Forms.Screen.AllScreens.Select((_, index) => (index + 1, $"Display {index + 1}"))];
@@ -56,17 +54,25 @@ internal sealed partial class SettingsPages
         foreach (var (position, label) in new[] { (PopupPosition.Center, "Screen center"), (PopupPosition.LastPosition, "Last position") })
             positions.AddRange(screens.Select(screen => ((position, screen.Item1), screens.Length > 2 ? $"{label} ({screen.Item2})" : label))
                 .Take(screens.Length > 2 ? screens.Length : 1));
-        (PopupPosition Position, int Screen) initial = (s.PopupPosition, s.PopupScreen);
-        if (positions.All(option => option.Value != initial)) initial = (s.PopupPosition, 0);
-        var popup = Choice("Popup at", positions, initial, value =>
+        var applyingPosition = false;
+        ComboBox popup = null!;
+        PDButton reset = null!;
+        popup = Choice("Popup at", positions, DisplayedPosition(s), value =>
         {
-            if (Set(x => x with
+            if (applyingPosition) return;
+            Set(x => x with
                 {
                     PopupPosition = value.Position,
                     PopupScreen = screens.Length > 2 && value.Position is (PopupPosition.Center or PopupPosition.LastPosition)
                         ? value.Screen : x.PopupScreen,
-                })) UpdatePosition();
+                });
+            UpdatePosition();
         });
+        reset = PDButton.OnlyIcon(PDGlyph.Undo, "Reset position", () =>
+        {
+            Set(x => x with { WindowPosition = defaultPosition });
+            UpdatePosition();
+        }, PDButtonKind.Quiet);
         popup.MaxWidth = 225;
         var positionRow = H(6, reset, popup);
         UpdatePosition();
@@ -119,14 +125,27 @@ internal sealed partial class SettingsPages
             var live = model.Settings.Current;
             reset.Visibility = live.PopupPosition == PopupPosition.LastPosition ? Visibility.Visible : Visibility.Collapsed;
             reset.IsEnabled = live.WindowPosition != defaultPosition;
+            applyingPosition = true;
+            popup.SelectedItem = popup.Items.OfType<ComboBoxItem>().First(item => Equals(item.Tag, DisplayedPosition(live)));
+            applyingPosition = false;
         }
+
+        (PopupPosition Position, int Screen) DisplayedPosition(AppSettings settings) => positions.Any(option => option.Value == (settings.PopupPosition, settings.PopupScreen))
+            ? (settings.PopupPosition, settings.PopupScreen) : (settings.PopupPosition, 0);
     }
 
     private PDPane Advanced()
     {
         var s = model.Settings.Current;
-        pause = new("Turn off", s.IgnoreEvents, on => model.SetPaused(on),
-            "Temporarily ignore all new copies. You are likely to use it from a script and turn MaccyPlus off while copying sensitive data.");
+        PDToggle toggle = null!;
+        toggle = new("Turn off", model.Settings.Broken || s.IgnoreEvents, on =>
+        {
+            model.SetPaused(on);
+            UpdateGeneralStatus();
+            toggle.Problem = !model.Settings.Broken && toggle.On == on ? "" : "Recording could not be changed. Settings could not be saved.";
+        }, "Temporarily ignore all new copies. You are likely to use it from a script and turn MaccyPlus off while copying sensitive data.")
+            { IsEnabled = !model.Settings.Broken };
+        pause = toggle;
         recordingNote = Text(model.NotRecording ?? "", PDFont.Small, PDColor.SecondaryInk, wrap: true);
         var status = new PDBlock(recordingNote);
         status.Visibility = model.NotRecording is null ? Visibility.Collapsed : Visibility.Visible;
@@ -139,7 +158,7 @@ internal sealed partial class SettingsPages
             pause = null;
         };
         return new(
-            new PDGroup("", pause, status,
+            new PDGroup("", toggle, status,
                 Script("ignoreEvents true", "# copy data", "ignoreEvents false"),
                 Note("You can also click the tray icon with Alt pressed. To ignore only the next copy, click with Alt+Shift."),
                 Script("ignoreOnlyNextEvent true", "# copy data")),

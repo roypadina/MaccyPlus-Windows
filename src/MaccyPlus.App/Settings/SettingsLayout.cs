@@ -85,15 +85,11 @@ internal sealed partial class SettingsPages
             { RoutedEvent = UIElement.MouseWheelEvent });
     };
 
-    private static TextBox Entry(string name, string text, string hint, Action<string> change)
+    private static TextBox Entry(string name, string text, string hint)
     {
         var box = new TextBox { Text = text, FlowDirection = Direction(text) }.Named(name, hint);
         PDHint.SetText(box, hint);
-        box.TextChanged += (_, _) =>
-        {
-            box.FlowDirection = Direction(box.Text);
-            change(box.Text);
-        };
+        box.TextChanged += (_, _) => box.FlowDirection = Direction(box.Text);
         return box;
     }
 

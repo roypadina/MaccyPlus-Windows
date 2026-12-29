@@ -310,7 +310,7 @@ internal sealed partial class SettingsPages
     internal FrameworkElement MarketplaceSheet(Action close, string initialAddress = "")
     {
         const string invalid = "That doesn't look like a valid URL.";
-        var field = Entry("Marketplace URL", initialAddress, "https://example.com/marketplace.json", _ => { });
+        var field = Entry("Marketplace URL", initialAddress, "https://example.com/marketplace.json");
         var error = ProblemLine("", out var errorText);
         PDButton add = null!;
         add = new PDButton("Add", async () =>

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Threading;
 using MaccyPlus.App.Platform;
 using MaccyPlus.Core;
 using PadinaDesign;
@@ -13,7 +15,7 @@ internal sealed partial class SettingsPages
 {
     private const string DefaultShortcutName = "Global shortcut for default action";
     private const string DefaultShortcutHelp = "Runs the first matching rule's default action on the most recently copied item.";
-    private readonly List<(PDLine Row, HotkeySlot? Slot, Func<AppSettings, string?>? Local)> shortcuts = [];
+    private readonly List<(PDLine Row, HotkeySlot? Slot, Func<string>? LocalProblem)> shortcuts = [];
     private TextBlock? modifierNote, recordingNote, storageNote;
 
     private PDPane General()
@@ -150,27 +152,49 @@ internal sealed partial class SettingsPages
         return toggle;
     }
 
-    private PDLine Shortcut(string title, string? value, Action<string?> save, HotkeySlot? slot = null,
+    private FrameworkElement Shortcut(string title, string? value, Action<string?> save, HotkeySlot? slot = null,
         string caption = "", Func<AppSettings, string?>? local = null)
     {
-        var shown = Hotkey.TryParse(value, out var key) ? key.Text : value ?? "";
-        var row = new PDShortcut(title, shown, text =>
+        var host = local is null ? null : new Border();
+        string? rejection = null;
+        var recorder = Recorder(value);
+        if (host is null) return recorder;
+        host.Child = recorder;
+        return host;
+
+        PDShortcut Recorder(string? saved)
         {
-            // The recorder sees the physical Delete key, while imported Mac "delete" means Backspace.
-            if (text.EndsWith("+Delete", StringComparison.Ordinal)) text = text[..^6] + "ForwardDelete";
-            save(text.Length == 0 ? null : text);
-            UpdateShortcutStates();
-        }, model.SuspendShortcuts, caption);
-        var entry = (row, slot, local);
-        shortcuts.Add(entry);
-        row.Loaded += (_, _) =>
-        {
-            if (!shortcuts.Contains(entry)) shortcuts.Add(entry);
-            UpdateShortcutStates();
-        };
-        row.Unloaded += (_, _) => shortcuts.Remove(entry);
-        SetShortcutState(entry);
-        return row;
+            var shown = Hotkey.TryParse(saved, out var key) ? key.Text : saved ?? "";
+            PDShortcut row = null!;
+            row = new(title, shown, text =>
+            {
+                // The recorder sees the physical Delete key, while imported Mac "delete" means Backspace.
+                if (text.EndsWith("+Delete", StringComparison.Ordinal)) text = text[..^6] + "ForwardDelete";
+                if (host is not null && local is not null && Hotkey.TryParse(text, out var proposed) && FixedCommand(proposed) is { } problem)
+                {
+                    rejection = problem;
+                    var focused = row.IsKeyboardFocusWithin;
+                    var restored = Recorder(local(model.Settings.Current));
+                    host.Child = restored;
+                    if (focused) restored.Dispatcher.BeginInvoke(() => restored.MoveFocus(new(FocusNavigationDirection.First)), DispatcherPriority.Loaded);
+                    return;
+                }
+                rejection = null;
+                save(text.Length == 0 ? null : text);
+                UpdateShortcutStates();
+            }, model.SuspendShortcuts, caption);
+            (PDLine Row, HotkeySlot? Slot, Func<string>? LocalProblem) entry =
+                (row, slot, local is null ? null : () => rejection ?? LocalShortcutState(local));
+            shortcuts.Add(entry);
+            row.Loaded += (_, _) =>
+            {
+                if (!shortcuts.Contains(entry)) shortcuts.Add(entry);
+                UpdateShortcutStates();
+            };
+            row.Unloaded += (_, _) => shortcuts.Remove(entry);
+            SetShortcutState(entry);
+            return row;
+        }
     }
 
     private void UpdateShortcutStates()
@@ -178,14 +202,14 @@ internal sealed partial class SettingsPages
         foreach (var entry in shortcuts) SetShortcutState(entry);
     }
 
-    private void SetShortcutState((PDLine Row, HotkeySlot? Slot, Func<AppSettings, string?>? Local) entry)
+    private void SetShortcutState((PDLine Row, HotkeySlot? Slot, Func<string>? LocalProblem) entry)
     {
         if (entry.Slot is { } slot)
         {
             model.Shortcuts.TryGetValue(slot, out var state);
             entry.Row.Problem = state?.Problem ?? state?.Warning ?? "";
         }
-        else if (entry.Local is { } local) entry.Row.Problem = LocalShortcutState(local);
+        else if (entry.LocalProblem is { } problem) entry.Row.Problem = problem();
     }
 
     private string LocalShortcutState(Func<AppSettings, string?> local)
@@ -194,6 +218,7 @@ internal sealed partial class SettingsPages
         var value = local(s);
         if (string.IsNullOrWhiteSpace(value)) return "";
         if (!Hotkey.TryParse(value, out var key)) return "Enter a valid shortcut";
+        if (FixedCommand(key) is { } command) return command;
         if (HotkeyPlan.Reserved(key) is { } reserved) return reserved;
 
         bool Same(string? spec) => Hotkey.TryParse(spec, out var other) && other == key;
@@ -206,7 +231,24 @@ internal sealed partial class SettingsPages
             ? "This shortcut also types a character with AltGr on your current keyboard" : "";
     }
 
-    private PDLine DefaultShortcut() => Shortcut(DefaultShortcutName, model.Settings.Current.RunDefaultActionShortcut,
+    // Replace with PopupState.FixedCommand when the popup exposes its command descriptions.
+    private static string? FixedCommand(Hotkey key)
+    {
+        var modifiers = ((key.Modifiers & HotkeySpec.Control) != 0 ? ItemModifiers.Ctrl : ItemModifiers.None) |
+            ((key.Modifiers & HotkeySpec.Alt) != 0 ? ItemModifiers.Alt : ItemModifiers.None) |
+            ((key.Modifiers & HotkeySpec.Shift) != 0 ? ItemModifiers.Shift : ItemModifiers.None) |
+            ((key.Modifiers & HotkeySpec.Win) != 0 ? ItemModifiers.Win : ItemModifiers.None);
+        var command = new PopupState().Key(key.VirtualKey, modifiers,
+            new AppSettings { PinShortcut = null, DeleteShortcut = null, TogglePreviewShortcut = null }, []).Command;
+        return command switch
+        {
+            PopupCommand.None => null,
+            PopupCommand.Quit => "This shortcut quits MaccyPlus.",
+            _ => "This shortcut is already used by a history command.",
+        };
+    }
+
+    private FrameworkElement DefaultShortcut() => Shortcut(DefaultShortcutName, model.Settings.Current.RunDefaultActionShortcut,
         value => Set(x => x with { RunDefaultActionShortcut = value }), new(HotkeyPurpose.DefaultAction), DefaultShortcutHelp);
 
     private void UpdateGeneralStatus()
@@ -215,7 +257,8 @@ internal sealed partial class SettingsPages
         if (recordingNote is not null && recordingStatus is not null)
         {
             var settings = model.Settings.Current;
-            pause!.On = settings.IgnoreEvents;
+            pause!.On = model.Settings.Broken || settings.IgnoreEvents;
+            pause.IsEnabled = !model.Settings.Broken;
             recordingNote.Text = model.NotRecording ?? "";
             recordingStatus.Visibility = model.NotRecording is null ? Visibility.Collapsed : Visibility.Visible;
         }
