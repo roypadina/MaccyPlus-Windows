@@ -14,6 +14,7 @@ internal sealed record AppServices(string DataFolder, IClipboardPort Clipboard, 
     /// <summary>Pastes the write with this sequence number into the window that was in front.</summary>
     public Func<PasteTarget, uint, Task<bool>> Paste { get; init; } = (_, _) => Task.FromResult(false);
     public Func<byte[], Task<string?>> ReadPicture { get; init; } = _ => Task.FromResult<string?>(null);
+    public TimeProvider Time { get; init; } = TimeProvider.System;
     /// <summary>No tray icon, no shortcuts, no pipe, no updates.</summary>
     public bool Preview { get; init; }
 

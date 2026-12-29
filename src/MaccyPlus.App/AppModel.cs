@@ -41,9 +41,9 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
         Secrets = new(services.Protector);
         Rules = new(DataFolder, services.Protector, Log);
         Store = new(Path.Combine(DataFolder, "history"), services.Protector, Log);
-        History = new(Store, Settings, TimeProvider.System, Log);
+        History = new(Store, Settings, services.Time, Log);
         Intake = new(services.Clipboard, History, Settings, Log);
-        Engine = new(Rules, Registry, services.Shell, services.Notices, Log, TimeProvider.System, Intake.TakeIn, PutText,
+        Engine = new(Rules, Registry, services.Shell, services.Notices, Log, services.Time, Intake.TakeIn, PutText,
             contents => ClipText.PlainText(contents));
         var paths = new PathPolicy();
         BuiltinProviders.Register(Registry, services.Shell, paths, new NtfyProvider(http, Secrets, services.Notices, paths), Approvals,
