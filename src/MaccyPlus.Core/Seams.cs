@@ -14,6 +14,10 @@ public interface IShell
     void OpenUrl(Uri url);
     /// <param name="app">File name (chrome.exe), full path or app id of a program.</param>
     void OpenInApp(string fileOrUrl, string app);
+    /// <summary>The full executable path or packaged app id that would be launched.</summary>
+    string? ResolveApp(string app) => null;
+    /// <summary>Launch the resolved target without looking up the original app name again.</summary>
+    void OpenResolvedApp(string fileOrUrl, string app) => throw new NotSupportedException();
     /// <summary>A folder opens; a file is selected in its folder.</summary>
     void Reveal(string path);
     /// <summary>In the file's default program. A program or script is never started: it is revealed.</summary>

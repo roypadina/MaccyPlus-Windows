@@ -63,6 +63,49 @@ public sealed class ActionEngineTests : IDisposable
     }
 
     [Fact]
+    public async Task AnImageThatCannotBeComparedToARecentNtfyImageIsAnEcho()
+    {
+        var engine = Engine();
+        var received = Image(1, CompressionLevel.Fastest, width: 5000, height: 4001) with { OwnerApp = "NtfyBar.exe" };
+        var reencoded = Image(3, CompressionLevel.SmallestSize, width: 5000, height: 4001);
+        Assert.NotEqual(received.Contents![0].Hash, reencoded.Contents![0].Hash);
+        await engine.NewCopy(received);
+        await engine.NewCopy(Image(2, CompressionLevel.SmallestSize));
+        await engine.NewCopy(reencoded);
+        Assert.Equal(0, sent);
+        clock.Now += TimeSpan.FromMinutes(10);
+        await engine.NewCopy(reencoded with { Sequence = 4 });
+        Assert.Equal(1, sent);
+    }
+
+    [Fact]
+    public async Task ClearingCancelsAutomaticMatchesAndDiscardsManualReplacements()
+    {
+        var engine = Engine();
+        var condition = new PendingCondition();
+        registry.Add(condition);
+        store.Update(rules => rules[0] = rules[0] with { Conditions = [new() { Provider = "test.pending" }] });
+        var auto = engine.NewCopy(Copy(1, "example"));
+        await condition.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        engine.CancelPending();
+        condition.Result.SetResult(true);
+        await auto;
+        Assert.Equal(0, sent);
+
+        var pending = new TaskCompletionSource<ActionOutcome>(TaskCreationOptions.RunContinuationsAsynchronously);
+        send = _ => pending.Task;
+        current = Copy(2, "manual");
+        var manual = engine.Run(store.Rules[0].Actions[0], current);
+        Assert.Equal(1, sent);
+        engine.CancelPending();
+        pending.SetResult(new ActionOutcome.Replace("late result"));
+        await manual;
+        Assert.Empty(writes);
+        Assert.Empty(notices.Messages);
+    }
+
+    [Fact]
     public async Task DifferentCopiesProceedConcurrentlyAndFailedSendCanBeRetried()
     {
         var engine = Engine();
@@ -179,7 +222,7 @@ public sealed class ActionEngineTests : IDisposable
     }
 
     private ActionEngine Engine(RuleStore? rules = null) => new(rules ?? store, registry, new TestShell(), notices, new RuleLog(), clock,
-        () => Task.FromResult(current), (text, keepLocal, seq) =>
+        () => Task.FromResult(current), (text, keepLocal, seq, _) =>
         {
             writes.Add((text, keepLocal, seq));
             return Task.FromResult(seq == current.Sequence);
@@ -187,14 +230,18 @@ public sealed class ActionEngineTests : IDisposable
 
     private static CurrentCopy Copy(uint sequence, string text) => new(sequence, CopyState.Taken, Contents: [ClipContent.OfText(text)]);
 
-    private static CurrentCopy Image(uint sequence, CompressionLevel compression)
+    private static CurrentCopy Image(uint sequence, CompressionLevel compression, int width = 1, int height = 1)
     {
-        // Two PNG encodings of the same red pixel.
         using var png = new MemoryStream();
         png.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
-        Chunk("IHDR", [0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);
+        byte[] header = [0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0];
+        BinaryPrimitives.WriteInt32BigEndian(header, width);
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
+        Chunk("IHDR", header);
         using var bytes = new MemoryStream();
-        using (var zlib = new ZLibStream(bytes, compression, leaveOpen: true)) zlib.Write(new byte[] { 0, 255, 0, 0, 255 });
+        var row = new byte[width + 1];
+        using (var zlib = new ZLibStream(bytes, compression, leaveOpen: true))
+            for (var y = 0; y < height; y++) zlib.Write(row);
         Chunk("IDAT", bytes.ToArray());
         Chunk("IEND", []);
         return new(sequence, CopyState.Taken, Contents: [new ClipContent(ClipFormat.Image, png.ToArray())]);
@@ -252,6 +299,14 @@ internal sealed class TestShell : IShell
 {
     public List<string> Opened { get; } = [];
     public List<(string Script, string Input)> Commands { get; } = [];
+    public string ResolvedApp { get; set; } = @"C:\Apps\example.exe";
+    public string? ResolveApp(string app) => ResolvedApp;
+    public List<string> ResolvedLaunches { get; } = [];
+    public void OpenResolvedApp(string fileOrUrl, string app)
+    {
+        Opened.Add(fileOrUrl);
+        ResolvedLaunches.Add(app);
+    }
     public void OpenUrl(Uri url) => Opened.Add(url.OriginalString);
     public void OpenInApp(string fileOrUrl, string app) => Opened.Add(fileOrUrl);
     public void Reveal(string path) => Opened.Add(path);

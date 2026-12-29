@@ -16,7 +16,18 @@ public sealed class ShellActions : IShell
         Launch(new(url.AbsoluteUri) { UseShellExecute = true });
     }
 
-    public void OpenInApp(string fileOrUrl, string app)
+    public string? ResolveApp(string app)
+    {
+        var target = apps.Resolve(app);
+        return target?.Path is { } path ? Path.GetFullPath(path) : target?.AppId;
+    }
+
+    public void OpenInApp(string fileOrUrl, string app) =>
+        Open(fileOrUrl, () => ResolveApp(app) ?? throw new InvalidOperationException("The selected app was not found."));
+
+    public void OpenResolvedApp(string fileOrUrl, string app) => Open(fileOrUrl, () => app);
+
+    private void Open(string fileOrUrl, Func<string> app)
     {
         var file = Path.IsPathFullyQualified(fileOrUrl);
         if (!file && Uri.TryCreate(fileOrUrl, UriKind.Absolute, out var uri) && uri.IsFile)
@@ -37,16 +48,16 @@ public sealed class ShellActions : IShell
             throw new ArgumentException("A full path or URL is required.", nameof(fileOrUrl));
         }
 
-        var target = apps.Resolve(app) ?? throw new InvalidOperationException("The selected app was not found.");
-        if (target.Path is { } exe)
+        var target = app();
+        if (Path.IsPathFullyQualified(target))
         {
-            var start = new ProcessStartInfo(exe) { UseShellExecute = false };
+            var start = new ProcessStartInfo(target) { UseShellExecute = false };
             start.ArgumentList.Add(fileOrUrl);
             Launch(start);
         }
         else
         {
-            ActivatePackaged(target.AppId!, fileOrUrl, file);
+            ActivatePackaged(target, fileOrUrl, file);
         }
     }
 

@@ -26,5 +26,17 @@ public sealed class FileLock : IDisposable
         }
     }
 
+    /// <summary>Checks an existing Windows instance lock without creating it.</summary>
+    public static bool IsHeld(string path)
+    {
+        try
+        {
+            using var probe = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return false;
+        }
+        catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33) { return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     public void Dispose() => stream.Dispose();
 }

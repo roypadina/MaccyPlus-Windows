@@ -27,8 +27,9 @@ if (args.FirstOrDefault() is "-h" or "--help" or "help")
 using var identity = WindowsIdentity.GetCurrent();
 using var process = Process.GetCurrentProcess();
 if (identity.User is not { } sid) return 1;
-var client = new HistoryClient(HistoryPipe.Name(sid.Value, process.SessionId), () => AppIsRunning(sid.Value));
 var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MaccyPlus");
+var client = new HistoryClient(HistoryPipe.Name(sid.Value, process.SessionId),
+    () => AppIsRunning(sid.Value) || FileLock.IsHeld(Path.Combine(folder, "instance.lock")));
 var settings = new Lazy<SettingsBridge>(() => new(folder, new NoLog()));
 var redirected = Console.IsInputRedirected;
 using var input = redirected ? new StreamReader(Console.OpenStandardInput(), utf8, detectEncodingFromByteOrderMarks: false) : TextReader.Null;

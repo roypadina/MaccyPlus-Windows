@@ -6,6 +6,18 @@ public sealed class CopyFilterTests
         new HashSet<string> { "cf_unicodetext", "HTML format", "Png", "CF_HDROP" },
         "example.exe", null, "writer.exe", false, false, null, false, OwnWrite.None);
 
+    [Theory]
+    [InlineData("demo&colon;secret", "demo:secret")]
+    [InlineData("demo&period;secret", @"demo\.secret")]
+    [InlineData("demo&lowbar;secret", "demo_secret")]
+    [InlineData("demo&unresolved;secret", "unrelated")]
+    [InlineData("demo&#58secret", "demo:secret")]
+    public void HtmlReferencesCannotHidePrivacyMatches(string html, string pattern)
+    {
+        var content = new ClipContent(ClipFormat.Html, System.Text.Encoding.UTF8.GetBytes($"<div>{html}</div>"));
+        Assert.Empty(CopyFilter.Contents([content], new() { IgnoreRegexp = [pattern] }).Contents);
+    }
+
     [Fact]
     public void AppRulesCheckTheForegroundAndOwnerAndSkipOwnWrites()
     {

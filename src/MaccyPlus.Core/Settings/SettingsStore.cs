@@ -19,6 +19,7 @@ public sealed class SettingsStore
     private readonly string path;
     private readonly ILog log;
     private readonly object gate = new();
+    private (FileStamp Main, FileStamp Backup) stamp;
     private volatile Snapshot snapshot = new(new(), false);
     private sealed record Snapshot(AppSettings Settings, bool Broken);
 
@@ -32,13 +33,38 @@ public sealed class SettingsStore
 
     public AppSettings Current => snapshot.Settings;
     public bool Broken => snapshot.Broken;
+    public string? IgnorePatternProblem => CopyFilter.HasInvalidPatterns(Current)
+        ? "An invalid ignore pattern could not be applied. Review Regular expressions in the Ignore settings."
+        : null;
     public event Action? Changed;
 
     public bool Reload() => Apply();
+    public bool ReloadIfChanged() => Apply(onlyIfChanged: true);
+
+    /// <summary>Schedule watcher reloads on the thread that owns the settings subscribers.</summary>
+    public IDisposable? Watch(Action<Action> schedule)
+    {
+        try { return new FileChangeWatcher(path, () => schedule(() => Reload())); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            log.Error($"Settings could not be watched ({ex.GetType().Name}).");
+            return null;
+        }
+    }
+
+    public AppSettings ReadForQuit()
+    {
+        if (!Reload())
+        {
+            Thread.Sleep(ReadWait);
+            Reload();
+        }
+        return Current;
+    }
     public bool Update(Func<AppSettings, AppSettings> update) => Apply(update);
     public bool Repair() => Apply(repair: true);
 
-    private bool Apply(Func<AppSettings, AppSettings>? update = null, bool repair = false)
+    private bool Apply(Func<AppSettings, AppSettings>? update = null, bool repair = false, bool onlyIfChanged = false)
     {
         bool changed;
         bool success;
@@ -48,10 +74,13 @@ public sealed class SettingsStore
             var read = false;
             try
             {
+                var nextStamp = (FileStamp.Read(path), FileStamp.Read(path + ".bak"));
+                if (onlyIfChanged && !previous.Broken && stamp == nextStamp) return true;
                 Directory.CreateDirectory(folder);
                 using var fileLock = FileLock.Take(path + ".lock", update is null && !repair ? ReadWait : LockWait);
                 var (document, fromDisk, broken, primary) = Read();
-                snapshot = new(fromDisk, broken);
+                stamp = nextStamp;
+                snapshot = new(broken ? previous.Settings : fromDisk, broken);
                 read = true;
                 if (repair || update is not null && !broken)
                 {
@@ -63,6 +92,7 @@ public sealed class SettingsStore
                     else if (document is null)
                         AtomicFile.Write(path + ".bak", bytes);
                     AtomicFile.Write(path, bytes);
+                    stamp = (FileStamp.Read(path), FileStamp.Read(path + ".bak"));
                     snapshot = new(settings, false);
                 }
                 success = !snapshot.Broken;
@@ -76,6 +106,7 @@ public sealed class SettingsStore
             changed = previous.Broken != snapshot.Broken ||
                 !JsonNode.DeepEquals(JsonSerializer.SerializeToNode(previous.Settings, Json),
                                      JsonSerializer.SerializeToNode(snapshot.Settings, Json));
+            if (!changed) snapshot = previous;
         }
         if (changed) Changed?.Invoke();
         return success;

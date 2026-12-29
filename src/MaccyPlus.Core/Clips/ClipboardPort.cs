@@ -27,7 +27,10 @@ public sealed record ClipboardMarks(
     bool ViewerIgnore,
     bool? CanIncludeInHistory,
     bool? CanUploadToCloud,
-    OwnWrite Own);
+    OwnWrite Own)
+{
+    public Guid? PickedClipId { get; init; }
+}
 
 /// <summary>The Windows clipboard, on a thread of its own: another program may take 30 seconds to hand over what it copied.</summary>
 public interface IClipboardPort
@@ -36,6 +39,8 @@ public interface IClipboardPort
     event Action? Changed;
 
     uint Sequence { get; }
+    /// <summary>Stable across sequence changes proven to be rendering of this copy.</summary>
+    uint CopyIdentity => Sequence;
 
     /// <summary>null: another program holds the clipboard.</summary>
     Task<ClipboardMarks?> Marks();
@@ -52,6 +57,10 @@ public interface IClipboardPort
     /// </summary>
     Task<uint?> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null,
         CancellationToken stop = default);
+
+    /// <summary>Writes a picked clip and associates its history entry with the write.</summary>
+    Task<uint?> WritePicked(IReadOnlyList<ClipContent> contents, Guid clipId, bool keepLocal, uint? onlyIf = null,
+        CancellationToken stop = default) => Write(contents, OwnWrite.Picked, keepLocal, onlyIf, stop);
 
     Task Clear();
 }

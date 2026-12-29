@@ -82,7 +82,7 @@ public sealed class BuiltinProviderTests : IDisposable
         var config = new ActionConfig { Provider = "builtin.runCommand", Params = new() { ["script"] = script } };
         var copy = new CurrentCopy(1, CopyState.Taken, Contents: [ClipContent.OfText("example text")]);
         var engine = new ActionEngine(store, registry, shell, notices, new RuleLog(), TimeProvider.System,
-            () => Task.FromResult(copy), (_, _, _) => Task.FromResult(false), clips => Encoding.UTF8.GetString(clips[0].Data()!));
+            () => Task.FromResult(copy), (_, _, _, _) => Task.FromResult(false), clips => Encoding.UTF8.GetString(clips[0].Data()!));
         var usage = new List<string>();
         engine.Usage += usage.Add;
         await engine.Run(config, copy);
@@ -180,7 +180,7 @@ public sealed class BuiltinProviderTests : IDisposable
         });
         var copy = new CurrentCopy(1, CopyState.Taken, Contents: [ClipContent.OfText("https://example.test/")]);
         var engine = new ActionEngine(store, registry, shell, notices, new RuleLog(), TimeProvider.System,
-            () => Task.FromResult(copy), (_, _, _) => Task.FromResult(false), clips => Encoding.UTF8.GetString(clips[0].Data()!));
+            () => Task.FromResult(copy), (_, _, _, _) => Task.FromResult(false), clips => Encoding.UTF8.GetString(clips[0].Data()!));
 
         await engine.NewCopy(copy);
         Assert.Empty(shell.Opened);
@@ -195,7 +195,23 @@ public sealed class BuiltinProviderTests : IDisposable
         Assert.Single(shell.Opened);
         approvals.ApproveApp(config.Id, "example.exe");
         await engine.NewCopy(copy with { Sequence = 3 });
+        Assert.Single(shell.Opened);
+        approvals.ApproveApp(config.Id, @"C:\Apps\example.exe");
+        await engine.NewCopy(copy with { Sequence = 4 });
         Assert.Equal(2, shell.Opened.Count);
+        Assert.Equal(@"C:\Apps\example.exe", Assert.Single(shell.ResolvedLaunches));
+        shell.ResolvedApp = @"C:\Other\example.exe";
+        await engine.NewCopy(copy with { Sequence = 6 });
+        Assert.Equal(2, shell.Opened.Count);
+
+        shell.ResolvedApp = "Example.Family!Editor";
+        approvals.ApproveApp(Guid.NewGuid(), shell.ResolvedApp);
+        await engine.NewCopy(copy with { Sequence = 7 });
+        Assert.Equal(2, shell.Opened.Count);
+        approvals.ApproveApp(config.Id, shell.ResolvedApp);
+        await engine.NewCopy(copy with { Sequence = 8 });
+        Assert.Equal(3, shell.Opened.Count);
+        Assert.Equal(shell.ResolvedApp, shell.ResolvedLaunches[^1]);
     }
 
     [Fact]

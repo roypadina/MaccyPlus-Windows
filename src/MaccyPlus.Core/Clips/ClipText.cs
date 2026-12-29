@@ -3,10 +3,11 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace MaccyPlus.Core;
 
-public static class ClipText
+public static partial class ClipText
 {
     public const int PreviewByteLimit = 2 * 1024 * 1024;
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
@@ -195,7 +196,8 @@ public static class ClipText
 
             var next = text.IndexOf('<', i + 1);
             if (next < 0) next = text.Length;
-            var segment = WebUtility.HtmlDecode(text[i..next]);
+            var segment = DecodeHtmlReferences(text[i..next], out var resolved);
+            complete &= resolved;
             foreach (var ch in segment)
             {
                 if (!preformatted && ch is ' ' or '\r' or '\n' or '\t' or '\f')
@@ -212,6 +214,101 @@ public static class ClipText
         }
         output.Length -= trailingBreaks;
         return output.ToString();
+    }
+
+    // These HTML5 names are absent from WebUtility's HTML4 table.
+    private static readonly Dictionary<string, string> HtmlNames = new(StringComparer.Ordinal)
+    {
+        ["AMP"] = "&",
+        ["ast"] = "*",
+        ["bsol"] = "\u005c",
+        ["colon"] = ":",
+        ["comma"] = ",",
+        ["commat"] = "@",
+        ["dash"] = "\u2010",
+        ["DiacriticalGrave"] = "`",
+        ["dollar"] = "$",
+        ["equals"] = "=",
+        ["excl"] = "!",
+        ["grave"] = "`",
+        ["GT"] = ">",
+        ["Hat"] = "^",
+        ["hyphen"] = "\u2010",
+        ["lbrace"] = "{",
+        ["lbrack"] = "[",
+        ["lcub"] = "{",
+        ["lowbar"] = "_",
+        ["lpar"] = "(",
+        ["lsqb"] = "[",
+        ["LT"] = "<",
+        ["mdash"] = "\u2014",
+        ["midast"] = "*",
+        ["ndash"] = "\u2013",
+        ["NewLine"] = "\u000a",
+        ["NoBreak"] = "\u2060",
+        ["num"] = "#",
+        ["percnt"] = "%",
+        ["period"] = ".",
+        ["plus"] = "+",
+        ["quest"] = "?",
+        ["QUOT"] = "\u0022",
+        ["rbrace"] = "}",
+        ["rbrack"] = "]",
+        ["rcub"] = "}",
+        ["rpar"] = ")",
+        ["rsqb"] = "]",
+        ["semi"] = ";",
+        ["sol"] = "/",
+        ["Tab"] = "\u0009",
+        ["UnderBar"] = "_",
+        ["verbar"] = "|",
+        ["vert"] = "|",
+        ["VerticalLine"] = "|",
+        ["ZeroWidthSpace"] = "\u200b",
+    };
+
+    // HTML permits these named references to omit the semicolon in text.
+    private static readonly HashSet<string> LegacyHtmlNames = new((
+        "AElig AMP Aacute Acirc Agrave Aring Atilde Auml COPY Ccedil ETH Eacute Ecirc Egrave Euml GT " +
+        "Iacute Icirc Igrave Iuml LT Ntilde Oacute Ocirc Ograve Oslash Otilde Ouml QUOT REG THORN Uacute " +
+        "Ucirc Ugrave Uuml Yacute aacute acirc acute aelig agrave amp aring atilde auml brvbar ccedil " +
+        "cedil cent copy curren deg divide eacute ecirc egrave eth euml frac12 frac14 frac34 gt iacute " +
+        "icirc iexcl igrave iquest iuml laquo lt macr micro middot nbsp not ntilde oacute ocirc ograve " +
+        "ordf ordm oslash otilde ouml para plusmn pound quot raquo reg sect shy sup1 sup2 sup3 szlig " +
+        "thorn times uacute ucirc ugrave uml uuml yacute yen yuml").Split(' '), StringComparer.Ordinal);
+
+    [GeneratedRegex(@"&(?:#(?:[xX][0-9a-fA-F]*|[0-9]*);?|[A-Za-z][A-Za-z0-9]*;?)")]
+    private static partial Regex HtmlReference();
+
+    private static string DecodeHtmlReferences(string text, out bool complete)
+    {
+        var allResolved = true;
+        var decoded = HtmlReference().Replace(text, reference =>
+        {
+            var value = reference.Value;
+            var terminated = value.EndsWith(';');
+            var name = value[1..(terminated ? ^1 : ^0)];
+            var rest = "";
+            if (!terminated && name[0] != '#')
+            {
+                var length = Math.Min(6, name.Length);
+                while (length > 0 && !LegacyHtmlNames.Contains(name[..length])) length--;
+                if (length == 0) return value;
+                rest = name[length..];
+                name = name[..length];
+            }
+
+            var entity = "&" + name + ";";
+            if (!HtmlNames.TryGetValue(name, out var result)) result = WebUtility.HtmlDecode(entity);
+            if (result == entity || result.Length == 1 && (result[0] == '\0' || result[0] is >= '\u0080' and <= '\u009f'))
+            {
+                allResolved = false;
+                return value;
+            }
+            return result + rest;
+        });
+        complete = allResolved;
+        return decoded;
     }
 
     private static ReadOnlySpan<byte> HtmlFragment(ReadOnlySpan<byte> bytes, out bool complete)

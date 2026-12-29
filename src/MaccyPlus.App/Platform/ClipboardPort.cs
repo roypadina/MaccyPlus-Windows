@@ -26,8 +26,10 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
     private readonly Dispatcher worker;
     private readonly ClipboardListener listener;
     private readonly uint rtf, html, png, exclude, ignore, history, cloud, dropEffect;
-    private (uint Sequence, nint Window) copiedFrom;
-    private sealed record WriteStamp(uint Sequence, OwnWrite Kind);
+    private (uint Identity, nint Window) copiedFrom;
+    private sealed record WriteStamp(uint Identity, OwnWrite Kind, Guid? PickedClipId);
+    private sealed record RenderStamp(uint Sequence, uint Identity, bool Open);
+    private volatile RenderStamp? rendering;
     private volatile WriteStamp? lastWrite;
     private volatile bool disposed;
 
@@ -40,8 +42,7 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
             try
             {
                 var dispatcher = Dispatcher.CurrentDispatcher;
-                using var window = new ClipboardListener(
-                    () => copiedFrom = (Sequence, DesktopNative.GetForegroundWindow()), Notify);
+                using var window = new ClipboardListener(RememberSource, Notify);
                 ready.SetResult((dispatcher, window));
                 Dispatcher.Run();
             }
@@ -63,22 +64,56 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
     public event Action? Changed;
     public uint Sequence => GetClipboardSequenceNumber();
 
-    public bool IsOwnSequence(uint sequence) => lastWrite?.Sequence == sequence &&
+    public uint CopyIdentity
+    {
+        get
+        {
+            RenderStamp? stamp;
+            uint sequence;
+            do
+            {
+                stamp = rendering;
+                sequence = Sequence;
+            } while (!ReferenceEquals(stamp, rendering));
+            return stamp is not null && (stamp.Open || stamp.Sequence == sequence) ? stamp.Identity : sequence;
+        }
+    }
+
+    private void RememberSource()
+    {
+        var identity = CopyIdentity;
+        if (copiedFrom.Identity != identity || copiedFrom.Window == 0)
+            copiedFrom = (identity, DesktopNative.GetForegroundWindow());
+    }
+
+    // User32 may advance the sequence while materializing formats on this open clipboard.
+    private void BeginRender() => rendering = new(Sequence, CopyIdentity, true);
+
+    private void EndRender()
+    {
+        var stamp = rendering!;
+        var sequence = Sequence;
+        rendering = new(sequence, stamp.Identity, false);
+        if (sequence != stamp.Sequence) listener.ScheduleChanged();
+    }
+
+    public bool IsOwnSequence(uint sequence) => lastWrite?.Identity == CopyIdentity &&
         Sequence == sequence && GetClipboardOwner() == listener.Handle;
 
     public Task<ClipboardMarks?> Marks() => OnWorker(async () =>
     {
-        var front = copiedFrom.Sequence == Sequence && copiedFrom.Window != 0
-            ? copiedFrom.Window : DesktopNative.GetForegroundWindow();
         if (!await TryOpen()) return null;
+        var front = copiedFrom.Identity == CopyIdentity && copiedFrom.Window != 0
+            ? copiedFrom.Window : DesktopNative.GetForegroundWindow();
         ClipboardMarks marks;
         nint owner;
         try
         {
+            BeginRender();
             marks = ReadMarks();
             owner = GetClipboardOwner();
         }
-        finally { CloseClipboard(); }
+        finally { EndRender(); CloseClipboard(); }
         var source = SourceApps.ForWindow(front);
         return marks with { SourceApp = source?.FileName, SourcePath = source?.Path, OwnerApp = SourceApps.ForWindow(owner)?.FileName };
     });
@@ -88,23 +123,25 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
         {
             if (Private(marks) || !await TryOpen()) return null;
             Dictionary<uint, byte[]>? values;
-            uint finalSequence;
             try
             {
+                BeginRender();
                 values = ReadChecked(marks, () => Sequence, ReadMarks, () => ReadValues(wanted));
-                finalSequence = Sequence;
             }
-            finally { CloseClipboard(); }
-            if (finalSequence != marks.Sequence)
-            {
-                if (copiedFrom.Sequence == marks.Sequence) copiedFrom.Sequence = finalSequence;
-                listener.ScheduleChanged();
-            }
+            finally { EndRender(); CloseClipboard(); }
             return values is null ? null : ConvertValues(values);
         });
 
     public Task<uint?> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf = null,
         CancellationToken stop = default) =>
+        Write(contents, own, keepLocal, onlyIf, stop, null);
+
+    public Task<uint?> WritePicked(IReadOnlyList<ClipContent> contents, Guid clipId, bool keepLocal, uint? onlyIf = null,
+        CancellationToken stop = default) =>
+        Write(contents, OwnWrite.Picked, keepLocal, onlyIf, stop, clipId);
+
+    private Task<uint?> Write(IReadOnlyList<ClipContent> contents, OwnWrite own, bool keepLocal, uint? onlyIf,
+        CancellationToken stop, Guid? pickedClipId) =>
         OnWorker<uint?>(async () =>
         {
             var blocks = new List<(uint Format, nint Handle)>();
@@ -154,7 +191,7 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
                         blocks[i] = (format, 0); // Windows owns this allocation now.
                     }
                     committedSequence = Sequence;
-                    lastWrite = new(committedSequence, own);
+                    lastWrite = new(committedSequence, own, pickedClipId);
                 }
                 finally { CloseClipboard(); }
                 // Closing can synthesize formats. Record the final number only while our window is still the owner.
@@ -162,7 +199,7 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
                 if (GetClipboardOwner() == listener.Handle)
                 {
                     committedSequence = closedSequence;
-                    lastWrite = new(committedSequence, own);
+                    lastWrite = new(committedSequence, own, pickedClipId);
                 }
                 return committedSequence;
             }
@@ -252,9 +289,12 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
         var canInclude = Mark(history);
         var canUpload = Mark(cloud);
         var sequence = Sequence;
-        var own = lastWrite is { } stamp && stamp.Sequence == sequence && GetClipboardOwner() == listener.Handle
-            ? stamp.Kind : OwnWrite.None;
-        return new(sequence, formats, null, null, null, excluded, viewerIgnore, canInclude, canUpload, own);
+        var own = lastWrite is { } stamp && stamp.Identity == CopyIdentity && GetClipboardOwner() == listener.Handle
+            ? stamp : null;
+        return new(sequence, formats, null, null, null, excluded, viewerIgnore, canInclude, canUpload, own?.Kind ?? OwnWrite.None)
+        {
+            PickedClipId = own?.PickedClipId,
+        };
 
         bool HasFormat(uint id) => ids.Contains(id) || IsClipboardFormatAvailable(id);
 

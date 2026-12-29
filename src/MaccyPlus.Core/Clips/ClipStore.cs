@@ -100,6 +100,7 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
             unknownActivePayloads = unreadable;
             foreach (var file in damaged)
                 if (!ArchiveDamaged(file)) unknownActivePayloads = true;
+            RetryDeletions();
             Sweep();
             return clips;
         }
@@ -113,8 +114,11 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
         lock (gate) return stored.ContainsKey(id);
     }
 
-    public IReadOnlySet<Guid> Delete(IEnumerable<Guid> ids)
+    public IReadOnlySet<Guid> Delete(IEnumerable<Guid> ids) => Delete(ids, out _);
+
+    internal IReadOnlySet<Guid> Delete(IEnumerable<Guid> ids, out HashSet<Guid> removedFromHistory)
     {
+        removedFromHistory = [];
         lock (gate)
         {
             if (!loaded) Load();
@@ -126,16 +130,74 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
                     if (stored.TryGetValue(id, out var clip))
                     {
                         if (Unavailable) throw new IOException();
-                        File.Delete(clip.Path!);
+                        // Keep the payload list until deletion is complete, even across a restart.
+                        var pending = clip.Path + ".deleting";
+                        try
+                        {
+                            if ((File.GetAttributes(clip.Path!) & FileAttributes.Directory) != 0) throw new IOException();
+                            File.Move(clip.Path!, pending);
+                        }
+                        catch (FileNotFoundException) when (!File.Exists(pending))
+                        {
+                            AtomicFile.Write(pending, protector.Protect(JsonSerializer.SerializeToUtf8Bytes(clip)));
+                        }
                         stored.Remove(id);
+                        removedFromHistory.Add(id);
+                        FinishDeletion(pending, clip);
+                    }
+                    else
+                    {
+                        FinishPendingDeletion(Path.Combine(folder, $"{id:N}.clip.deleting"));
+                        removedFromHistory.Add(id);
                     }
                     deleted.Add(id);
-                    if (clip is not null) RemovePayloads(clip.Contents, []);
                 }
-                catch (Exception ex) when (IsStorageError(ex)) { ReportDeleteFailure(ex); }
+                catch (Exception ex) when (IsStorageError(ex) || ex is CryptographicException or JsonException)
+                {
+                    ReportDeleteFailure(ex);
+                }
             }
             return deleted;
         }
+    }
+
+    private void FinishDeletion(string path, StoredClip clip)
+    {
+        RemovePayloads(clip.Contents, []);
+        File.Delete(path);
+    }
+
+    private void FinishPendingDeletion(string path)
+    {
+        byte[] bytes;
+        try { bytes = File.ReadAllBytes(path); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return; }
+        if (Unavailable) throw new IOException();
+        var clip = JsonSerializer.Deserialize<StoredClip>(protector.Unprotect(bytes));
+        var fileName = Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(path));
+        if (clip is null || clip.Id == Guid.Empty || !string.Equals(fileName, clip.Id.ToString("N"), StringComparison.OrdinalIgnoreCase) ||
+            stored.ContainsKey(clip.Id) ||
+            clip.Contents is not { Length: > 0 } || clip.Contents.Any(content => content is null ||
+                content.Name is { } name && !IsPayloadName(name)))
+            throw new InvalidDataException();
+        FinishDeletion(path, clip);
+    }
+
+    private void RetryDeletions()
+    {
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(folder, "*.clip.deleting"))
+            {
+                try { FinishPendingDeletion(path); }
+                catch (Exception ex) when (IsStorageError(ex) || ex is CryptographicException or JsonException)
+                {
+                    unknownActivePayloads = true;
+                    ReportDeleteFailure(ex);
+                }
+            }
+        }
+        catch (Exception ex) when (IsStorageError(ex)) { ReportDeleteFailure(ex); }
     }
 
     /// <summary>The user cleared everything: files that could not be read hold copied text too.</summary>
@@ -148,6 +210,7 @@ public sealed class ClipStore(string folder, IProtector protector, ILog log)
             try
             {
                 if (Directory.Exists(DamagedFolder)) Directory.Delete(DamagedFolder, recursive: true);
+                if (Directory.Exists(folder)) RetryDeletions();
                 Sweep(deleting: true);
             }
             catch (Exception ex) when (IsStorageError(ex)) { ReportDeleteFailure(ex); }

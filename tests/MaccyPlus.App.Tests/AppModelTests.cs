@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows.Threading;
 using MaccyPlus.Core;
 using Pictures;
@@ -6,6 +7,92 @@ namespace MaccyPlus.App.Tests;
 
 public sealed class AppModelTests
 {
+    [Fact]
+    public Task QuitHonorsTheLastGoodClearPolicyWhenReloadStillFails() => OnSta(async () =>
+    {
+        using var sample = new Sample(clips: false, rules: false);
+        var model = sample.Model;
+        model.Settings.Update(s => s with { ClearOnQuit = true, ClearSystemClipboard = true });
+        Assert.True(await model.CopyText("invented text"));
+        using var locked = FileLock.Take(Path.Combine(model.DataFolder, "settings.json.lock"), TimeSpan.Zero);
+        Assert.False(model.Settings.Reload());
+
+        model.EndSession();
+
+        Assert.Empty(sample.Clipboard.Contents);
+        Assert.Empty(model.History.Items);
+    });
+
+    [Fact]
+    public async Task ASettingIsSavedWithAWarningWhenOnlyTheDataLockIsHeld()
+    {
+        var folder = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var lockPath = Path.Combine(folder, "instance.lock");
+            Assert.False(FileLock.IsHeld(lockPath));
+            Assert.False(File.Exists(lockPath));
+            using var owner = FileLock.Take(lockPath, TimeSpan.Zero);
+            Assert.True(FileLock.IsHeld(lockPath));
+            var client = new HistoryClient("mpw" + Guid.NewGuid().ToString("N"), () => FileLock.IsHeld(lockPath));
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+
+            var exit = await Task.Run(() => CommandLine.Run(["settings", "set", "ignoreEvents", "true"],
+                folder, TextReader.Null, output, error, new PlainProtector(), client));
+
+            Assert.Equal(0, exit);
+            Assert.Contains("did not acknowledge the reload in this Windows session", error.ToString());
+            Assert.True(new SettingsStore(folder, new QuietLog()).Current.IgnoreEvents);
+        }
+        finally { Directory.Delete(folder, true); }
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task ClearingDuringAnActionDiscardsItsReplacement(bool automatic, bool all) => OnSta(async () =>
+    {
+        using var sample = new Sample(clips: false, rules: false);
+        var model = sample.Model;
+        var provider = new PendingTransform();
+        model.Registry.Add(provider);
+        var config = new ActionConfig { Provider = provider.Descriptor.Id };
+        model.Rules.Update(rules => rules.Add(new()
+        {
+            AutoRunDefault = true,
+            Conditions = [new() { Provider = "builtin.kind", Params = new() { ["kind"] = "text" } }],
+            Actions = [config],
+        }));
+        await model.CopyText("invented text");
+        var copy = model.Intake.Current with { Own = OwnWrite.None };
+        var pending = automatic ? model.Engine.NewCopy(copy) : model.Engine.Run(config, copy);
+        await provider.Started.Task;
+        await model.Clear(all);
+        provider.Result.SetResult(new ActionOutcome.Replace("late result"));
+        await pending;
+        await model.Intake.TakeIn();
+
+        Assert.Empty(model.History.Items);
+        Assert.Equal("invented text", ClipText.PlainText(sample.Clipboard.Contents));
+    });
+
+    private sealed class PendingTransform : IActionProvider
+    {
+        public ProviderDescriptor Descriptor { get; } = new("test.transform", "Transform", "", null,
+            ProviderKind.Action, ProviderEngine.Native, [], [], new(SourceKind.Builtin));
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<ActionOutcome> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<ActionOutcome> Run(PluginInput input, System.Text.Json.Nodes.JsonObject parameters, CancellationToken stop = default)
+        {
+            Started.TrySetResult();
+            return Result.Task;
+        }
+    }
+
     [Fact]
     public Task PasteUsesTheSequenceOfItsOwnWrite() => OnSta(async () =>
     {
