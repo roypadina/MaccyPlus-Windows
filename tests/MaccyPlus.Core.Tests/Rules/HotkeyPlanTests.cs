@@ -19,6 +19,24 @@ public class HotkeyPlanTests
         Assert.Equal(result, roundTrip);
     }
 
+    [Theory]
+    [InlineData("alt+win+c", "Win+Alt+C")]
+    [InlineData("Shift+Alt+Ctrl+Delete", "Ctrl+Alt+Shift+Backspace")]
+    [InlineData("alt+shift+cmd+ctrl+x", "Win+Ctrl+Alt+Shift+X")]
+    public void DisplaysStoredShortcutsInWindowsModifierOrder(string stored, string shown)
+    {
+        Assert.Equal(shown, HotkeySpec.DisplayText(stored));
+    }
+
+    [Fact]
+    public void AmbiguousActionIdsNeverGetSlotBindings()
+    {
+        var slot = new HotkeySlot(HotkeyPurpose.RuleAction, Guid.NewGuid());
+        var plan = new HotkeyPlan([new(slot, "First", null), new(slot, "Second", "alt+b")]);
+        Assert.Empty(plan.Bindings);
+        Assert.NotNull(plan.Problems[slot]);
+    }
+
     [Fact]
     public void AllClashesAreOffAndAltGrIsOnlyAWarning()
     {

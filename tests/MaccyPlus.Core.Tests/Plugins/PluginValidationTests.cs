@@ -18,6 +18,45 @@ public sealed class PluginValidationTests
         Assert.False(PluginManifest.IsSafePackageId(id));
 
     [Fact]
+    public async Task DeclarativeTransformsRejectOversizedOutput()
+    {
+        var spec = JsonNode.Parse("""
+            {"transform":[{"op":"regexReplace","pattern":"^(.+)$","replacement":"$1$1$1$1"}]}
+            """);
+        var action = new DeclarativeEngine.Action(new("example.test", "Example", "", null, ProviderKind.Action,
+            ProviderEngine.Declarative, [], [], new(SourceKind.Local)), spec);
+        var error = await Assert.ThrowsAsync<ActionException>(() => action.Run(PluginHostTests.Input(new string('é', 150_000)), []));
+        Assert.Contains("output exceeds 1 MB", error.Message);
+    }
+
+    [Fact]
+    public async Task DeclarativePredicatesRunOffTheCallingThreadAndHaveADeadline()
+    {
+        var spec = JsonNode.Parse("""{"predicate":{"sourceApp":"sample"}}""");
+        var caller = 0;
+        var worker = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var condition = new DeclarativeEngine.Condition(new("example.test", "Example", "", null, ProviderKind.Condition,
+            ProviderEngine.Declarative, [], [], new(SourceKind.Local)), spec, (_, _) =>
+        {
+            worker.SetResult(Environment.CurrentManagedThreadId);
+            if (Environment.CurrentManagedThreadId != caller) release.Wait(TimeSpan.FromSeconds(5));
+            return true;
+        });
+        try
+        {
+            var result = Task.Factory.StartNew(() =>
+            {
+                caller = Environment.CurrentManagedThreadId;
+                return condition.Evaluate(PluginHostTests.Input("sample"), []).AsTask();
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+            await Assert.ThrowsAsync<ActionException>(() => result.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.NotEqual(caller, await worker.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+        }
+        finally { release.Set(); }
+    }
+
+    [Fact]
     public void EnforcesTheWindowsIdLengthAndMacDescriptionLength()
     {
         Assert.True(PluginManifest.IsSafePackageId(new string('a', 100)));

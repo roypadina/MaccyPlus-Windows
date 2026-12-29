@@ -35,8 +35,14 @@ public sealed class HotkeyPlan
         var bindings = new List<Binding>();
         var problems = new Dictionary<HotkeySlot, string>();
         var warnings = new Dictionary<HotkeySlot, string>();
-        foreach (var request in requests)
+        foreach (var slot in requests.GroupBy(request => request.Slot))
         {
+            if (slot.Count() > 1)
+            {
+                problems[slot.Key] = "More than one action has this ID";
+                continue;
+            }
+            var request = slot.Single();
             if (string.IsNullOrWhiteSpace(request.Spec)) continue;
             if (!Hotkey.TryParse(request.Spec, out var key)) problems[request.Slot] = "Enter a valid shortcut";
             else if (Reserved(key) is { } reason) problems[request.Slot] = reason;

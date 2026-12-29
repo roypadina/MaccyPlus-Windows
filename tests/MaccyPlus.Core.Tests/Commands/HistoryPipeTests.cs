@@ -100,6 +100,38 @@ public class HistoryPipeTests
         }
     }
 
+    [Fact]
+    public async Task ARunningAppThatRejectsAReloadProducesAWarningWithoutFailingTheWrite()
+    {
+        var name = PipeName();
+        var folder = Directory.CreateTempSubdirectory("mpw-poke-").FullName;
+        var requests = 0;
+        using var stop = new CancellationTokenSource();
+        var serving = new HistoryServer(name, (_, _) => Task.FromResult<JsonNode?>(null),
+            _ =>
+            {
+                Interlocked.Increment(ref requests);
+                throw new ActionException("Reload failed.");
+            }).Run(stop.Token);
+        try
+        {
+            using var output = new StringWriter();
+            using var error = new StringWriter();
+            var code = await Task.Run(() => CommandLine.Run(["rules", "add"], folder, new StringReader("{}"),
+                output, error, new RuleProtector(), new HistoryClient(name)));
+            Assert.Equal(0, code);
+            Assert.Contains("did not acknowledge", error.ToString());
+            Assert.NotNull(JsonNode.Parse(output.ToString()));
+            Assert.Equal(2, Volatile.Read(ref requests));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await serving;
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     private static string PipeName() => "mp" + Guid.NewGuid().ToString("N")[..8];
 
     private sealed class History : IHistoryCommands

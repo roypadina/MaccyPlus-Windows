@@ -1,6 +1,8 @@
+using System.Collections.Immutable;
+
 namespace MaccyPlus.Core;
 
-/// <summary>Owns plugin registrations. Call reloads and mutations on the registry's owning thread.</summary>
+/// <summary>Owns plugin registrations and follows changes to the plugin state file.</summary>
 public sealed class PluginManager : IDisposable
 {
     private readonly object gate = new();
@@ -10,16 +12,24 @@ public sealed class PluginManager : IDisposable
     private readonly PluginLoader loader;
     private readonly MarketplaceResolver resolver;
     private readonly bool ownsResolver;
+    private readonly bool watch;
     private readonly Dictionary<Uri, MarketplaceListing> indexes = [];
     private IReadOnlyList<PluginPackage> packages = [];
     private PluginSession[] sessions = [];
-    private bool disposed;
+    private FileChangeWatcher? watcher;
+    private FileStamp stamp;
+    private PluginSettings? observedSettings;
+    private bool loaded, disposed;
+    private long refreshGeneration;
+    private IReadOnlyDictionary<Uri, string> refreshProblems = ImmutableDictionary<Uri, string>.Empty;
 
     public PluginManager(ProviderRegistry registry, MarketplaceStore store, Func<string, string?, bool> sourceApp,
-        PluginLaunch? launch = null, Version? appVersion = null, TimeProvider? clock = null, MarketplaceResolver? resolver = null)
+        PluginLaunch? launch = null, Version? appVersion = null, TimeProvider? clock = null, MarketplaceResolver? resolver = null,
+        bool watch = true)
     {
         this.registry = registry;
         this.store = store;
+        this.watch = watch;
         this.appVersion = appVersion ?? PluginManifest.AppVersion;
         this.resolver = resolver ?? new MarketplaceResolver();
         ownsResolver = resolver is null;
@@ -28,9 +38,11 @@ public sealed class PluginManager : IDisposable
         Capabilities = new(store);
     }
 
+    /// <summary>May be raised on any thread.</summary>
     public event EventHandler? Changed;
     public CapabilityManager Capabilities { get; }
     public IReadOnlyList<PluginPackage> Packages { get { lock (gate) return packages; } }
+    public IReadOnlyDictionary<Uri, string> RefreshProblems { get { lock (gate) return refreshProblems; } }
 
     public IReadOnlyList<MarketplaceListing> Marketplaces
     {
@@ -41,6 +53,8 @@ public sealed class PluginManager : IDisposable
     public IReadOnlyList<Uri> MarketplaceAddresses => Read(store.Addresses);
 
     public void Reload() => Mutate(_ => false);
+
+    public void ReloadIfChanged() => ReloadExternal(force: false);
 
     public void SetEnabled(string packageId, bool enabled) => Mutate(settings =>
     {
@@ -109,20 +123,32 @@ public sealed class PluginManager : IDisposable
 
     public async Task Refresh(CancellationToken stop = default)
     {
+        long generation;
+        lock (gate) generation = ++refreshGeneration;
         var addresses = MarketplaceAddresses;
         var refreshed = await Task.WhenAll(addresses.Select(async address =>
         {
-            try { return Listing(address, await resolver.FetchIndex(address, address != store.OfficialAddress, stop)); }
-            catch (ActionException) { return null; }
+            try
+            {
+                var index = await resolver.FetchIndex(address, address != store.OfficialAddress, stop);
+                return (address, Listing(address, index), (string?)null);
+            }
+            catch (ActionException ex) { return (address, (MarketplaceListing?)null, ex.Message); }
         }));
         lock (gate)
         {
             EnsureActive();
+            if (generation != refreshGeneration) return;
             using var locked = store.Lock();
             var current = store.Addresses(store.ReadSettings());
-            foreach (var item in refreshed)
-                if (item is not null && current.Contains(item.Address))
-                    indexes[item.Address] = item;
+            var problems = ImmutableDictionary.CreateBuilder<Uri, string>();
+            foreach (var (address, listing, problem) in refreshed)
+            {
+                if (!current.Contains(address)) continue;
+                if (listing is not null) indexes[address] = listing;
+                else problems[address] = problem!;
+            }
+            refreshProblems = problems.ToImmutable();
         }
         Changed?.Invoke(this, EventArgs.Empty);
     }
@@ -200,17 +226,78 @@ public sealed class PluginManager : IDisposable
         lock (gate)
         {
             EnsureActive();
-            using var locked = store.Lock();
-            var settings = store.ReadSettings();
-            if (update(settings)) store.WriteSettings(settings);
-            try { store.Recover(); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ActionException) { }
-            var result = loader.Load(registry, store, settings);
-            foreach (var session in sessions) session.Dispose();
-            packages = result.Packages;
-            sessions = result.Sessions;
+            Load(update);
         }
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ReloadExternal(bool force)
+    {
+        lock (gate)
+        {
+            if (disposed || !force && loaded && stamp == FileStamp.Read(store.StatePath)) return;
+            try
+            {
+                using var locked = store.Lock();
+                var nextStamp = FileStamp.Read(store.StatePath);
+                var settings = store.ReadSettings();
+                // A watcher may have delivered an event for a write this manager already loaded.
+                if (loaded && nextStamp == stamp && SameState(settings, observedSettings!)) return;
+                Load(settings, nextStamp);
+            }
+            catch (Exception e) when (e is ActionException or IOException or UnauthorizedAccessException)
+            {
+                if (!loaded) return;
+                loaded = false;
+                registry.RemovePlugins();
+                foreach (var session in sessions) session.Dispose();
+                sessions = [];
+                packages = [];
+            }
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static bool SameState(PluginSettings first, PluginSettings second) =>
+        first.Disabled.SetEquals(second.Disabled) && first.LocalFolders.SequenceEqual(second.LocalFolders) &&
+        first.Marketplaces.SequenceEqual(second.Marketplaces) && first.Grants.Count == second.Grants.Count &&
+        first.Grants.All(grant => second.Grants.TryGetValue(grant.Key, out var caps) && grant.Value.SequenceEqual(caps));
+
+    private void Load(Func<PluginSettings, bool> update)
+    {
+        using var locked = store.Lock();
+        EnsureWatcher();
+        var nextStamp = FileStamp.Read(store.StatePath);
+        var settings = store.ReadSettings();
+        if (update(settings))
+        {
+            store.WriteSettings(settings);
+            nextStamp = FileStamp.Read(store.StatePath);
+        }
+        Load(settings, nextStamp);
+    }
+
+    private void Load(PluginSettings settings, FileStamp nextStamp)
+    {
+        try { store.Recover(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ActionException) { }
+        var result = loader.Load(registry, store, settings);
+        foreach (var session in sessions) session.Dispose();
+        packages = result.Packages;
+        sessions = result.Sessions;
+        var addresses = store.Addresses(settings);
+        foreach (var address in indexes.Keys.Where(address => !addresses.Contains(address)).ToArray())
+            indexes.Remove(address);
+        stamp = nextStamp;
+        observedSettings = settings;
+        loaded = true;
+    }
+
+    private void EnsureWatcher()
+    {
+        if (!watch || watcher is not null) return;
+        try { watcher = new(store.StatePath, () => ReloadExternal(force: true)); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
     }
 
     private void ReportRuntimeProblem(PluginPackage package, string message)
@@ -259,6 +346,7 @@ public sealed class PluginManager : IDisposable
             packages = [];
             if (ownsResolver) resolver.Dispose();
         }
+        watcher?.Dispose();
     }
 }
 

@@ -51,11 +51,18 @@ $bin = "$env:LOCALAPPDATA\Programs\MaccyPlus\bin\maccyplus.exe"
 & $bin terminals list
 & $bin plugins list
 & $bin folders list
+& $bin settings list
+& $bin settings set historySize 300
+& $bin settings set searchMode fuzzy
 & $bin history add --text 'SELECT 1;' --label orders-debug --note 'Test database'
 & $bin history list --label orders-debug
 ```
 
-`rules describe` prints the available conditions and actions and the shortcut syntax. Use `rules export` to save a rules array and `rules import --file <path>` to replace the rules. A running app reloads settings changed by the tool. `history` needs the app running. It can add, list, get, update, pin, unpin, move to the top, copy or delete clips. `history add` leaves the live clipboard as it was unless you pass `--copy`.
+`rules describe` prints the available conditions and actions and the shortcut syntax. Use `rules export` to save a rules array and `rules import --file <path>` to replace the rules. Automatic Open in app actions need local approval in Settings. You can run them manually.
+
+`settings list` prints the available keys and their current values. Use `settings get <key>` to read one, `settings set <key> <value>` to change it, and `settings reset <key>` to restore its default. Values use JSON. Plain text such as `fuzzy` is treated as a string. Window size and position are managed by the app. Setting `ignoreOnlyNextEvent` to `true` also enables `ignoreEvents`. Setting `ignoreEvents` to `false` clears both.
+
+After saving changes, the tool asks the running app to reload. If the app does not acknowledge the reload, the command prints a warning to stderr and exits successfully. `history` needs the app running. It can add, list, get, update, pin, unpin, move to the top, copy or delete clips. `history add` leaves the live clipboard as it was unless you pass `--copy`.
 
 ## Plugins
 

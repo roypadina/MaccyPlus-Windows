@@ -38,9 +38,9 @@ public static partial class BuiltinProviders
         "No setup needed. If the copied text already looks like a link it opens as-is. Text that looks like an email address opens your mail app. Anything else is treated as a web address. Fails if the text cannot be turned into a valid link.");
 
     private static ProviderDescriptor OpenInApp { get; } = Describe(
-        "builtin.openInApp", "Open in app", ProviderKind.Action,
+        OpenInAppId, "Open in app", ProviderKind.Action,
         "Opens the copied text or file in a specific program you choose. Works with links and file paths.",
-        "Pick the program from the Application field. When the rule fires, the copied content is sent directly to that app — file paths open as files, links open as links. Fails if the chosen app is not installed on your PC.",
+        "Pick the program from the Application field. Automatic runs require approval for this app on this PC. Open in app sends files and links to the program you chose.",
         new ParamSpec("bundleID", "Application", ParamKind.BundleId, "msedge.exe"));
 
     private static ProviderDescriptor WebSearch { get; } = Describe(

@@ -77,7 +77,7 @@ public sealed class BuiltinProviderTests : IDisposable
         using var http = NtfyProvider.CreateHttpClient();
         var approvals = new CommandApprovals(folder, new RuleProtector());
         var registry = Register(http, approvals);
-        var store = new RuleStore(folder, new RuleProtector(), new RuleLog());
+        using var store = new RuleStore(folder, new RuleProtector(), new RuleLog(), watch: false);
         const string script = "$input | Out-Null";
         var config = new ActionConfig { Provider = "builtin.runCommand", Params = new() { ["script"] = script } };
         var copy = new CurrentCopy(1, CopyState.Taken, Contents: [ClipContent.OfText("example text")]);
@@ -143,6 +143,59 @@ public sealed class BuiltinProviderTests : IDisposable
         await Assert.ThrowsAsync<ActionException>(() => provider.Run(Input("confidential sample"), config));
         Assert.Equal(4, handler.Requests.Count);
         Assert.Equal("Not sent to ntfy: Enter the password again in Settings", notices.Messages[^1]);
+    }
+
+    [Theory]
+    [InlineData("server", "[]")]
+    [InlineData("username", "{}")]
+    public async Task NtfyNeverSendsWhenRoutingFieldsAreMalformed(string key, string value)
+    {
+        var handler = new NtfyTransport();
+        using var http = new HttpClient(handler);
+        var provider = new NtfyProvider(http, secrets, notices);
+        var parameters = new JsonObject
+        {
+            ["topic"] = "sample", ["password"] = secrets.Protect("fake-token", null, null), [key] = JsonNode.Parse(value),
+        };
+        await Assert.ThrowsAsync<ActionException>(() => provider.Run(Input("sample"), parameters));
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
+    public async Task OpenInAppNeedsApprovalForAutomaticRunsOnly()
+    {
+        using var http = NtfyProvider.CreateHttpClient();
+        var approvals = new CommandApprovals(folder, new RuleProtector());
+        var registry = Register(http, approvals);
+        using var store = new RuleStore(folder, new RuleProtector(), new RuleLog(), watch: false);
+        var config = new ActionConfig { Provider = "builtin.openInApp", Params = new() { ["bundleID"] = "example.exe" } };
+        store.Update(rules =>
+        {
+            rules.Clear();
+            rules.Add(new ActionRule
+            {
+                Conditions = [new() { Provider = "builtin.kind", Params = new() { ["kind"] = "url" } }],
+                Actions = [config], AutoRunDefault = true,
+            });
+        });
+        var copy = new CurrentCopy(1, CopyState.Taken, Contents: [ClipContent.OfText("https://example.test/")]);
+        var engine = new ActionEngine(store, registry, shell, notices, new RuleLog(), TimeProvider.System,
+            () => Task.FromResult(copy), (_, _, _) => Task.FromResult(false), clips => Encoding.UTF8.GetString(clips[0].Data()!));
+
+        await engine.NewCopy(copy);
+        Assert.Empty(shell.Opened);
+        Assert.Contains("Look at this rule in Settings first", notices.Messages);
+        await engine.Run(config, copy);
+        Assert.Single(shell.Opened);
+        approvals.Approve(config.Id, "example.exe");
+        await engine.NewCopy(copy with { Sequence = 5 });
+        Assert.Single(shell.Opened);
+        approvals.ApproveApp(config.Id, "other.exe");
+        await engine.NewCopy(copy with { Sequence = 2 });
+        Assert.Single(shell.Opened);
+        approvals.ApproveApp(config.Id, "example.exe");
+        await engine.NewCopy(copy with { Sequence = 3 });
+        Assert.Equal(2, shell.Opened.Count);
     }
 
     [Fact]

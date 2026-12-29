@@ -78,10 +78,10 @@ public static class HotkeySpec
     public static string Format(Hotkey hotkey)
     {
         var parts = new List<string>(5);
+        if ((hotkey.Modifiers & Win) != 0) parts.Add("Win");
         if ((hotkey.Modifiers & Control) != 0) parts.Add("Ctrl");
         if ((hotkey.Modifiers & Alt) != 0) parts.Add("Alt");
         if ((hotkey.Modifiers & Shift) != 0) parts.Add("Shift");
-        if ((hotkey.Modifiers & Win) != 0) parts.Add("Win");
         parts.Add(hotkey.VirtualKey switch
         {
             >= '0' and <= '9' or >= 'A' and <= 'Z' => ((char)hotkey.VirtualKey).ToString(),
@@ -91,4 +91,7 @@ public static class HotkeySpec
         });
         return string.Join('+', parts);
     }
+
+    public static string DisplayText(string? stored) =>
+        Hotkey.TryParse(stored, out var hotkey) ? Format(hotkey) : stored ?? "";
 }

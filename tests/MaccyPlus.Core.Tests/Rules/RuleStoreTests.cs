@@ -89,7 +89,43 @@ public sealed class RuleStoreTests : IDisposable
         Assert.False(reloaded.IsApproved(id, script + " "));
     }
 
-    private RuleStore Open() => new(folder, new RuleProtector(), new RuleLog());
+    [Fact]
+    public async Task AnotherProcessCanReplaceRulesWithoutPokingTheApp()
+    {
+        using var store = Open(watch: true);
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        store.Changed += () => changed.TrySetResult();
+        Open().Update(rules => rules.Clear());
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Empty(store.Rules);
+    }
+
+    [Fact]
+    public void ExistingDuplicateActionIdsCannotReachShortcutRegistration()
+    {
+        const string id = "468BFC90-5A7E-4270-9523-CD6E579D39F0";
+        File.WriteAllText(FilePath, $$$$"""
+            [{"actions":[{"id":"{{{{id}}}}","shortcut":"alt+a"}]},
+             {"actions":[{"id":"{{{{id}}}}","shortcut":"alt+b"}]}]
+            """);
+        using var store = Open();
+        Assert.NotNull(store.Problem);
+        Assert.Empty(store.Rules);
+    }
+
+    [Fact]
+    public void TheDecodedRulesAreReusedUntilRowsChange()
+    {
+        using var store = Open();
+        var initial = store.Rules;
+        store.Reload();
+        Assert.Same(initial, store.Rules);
+        store.Update(rules => rules.Clear());
+        Assert.NotSame(initial, store.Rules);
+        Assert.Empty(store.Rules);
+    }
+
+    private RuleStore Open(bool watch = false) => new(folder, new RuleProtector(), new RuleLog(), watch);
     private JsonArray OneRules() => JsonNode.Parse(File.ReadAllText(FilePath))!.AsArray();
     public void Dispose() => Directory.Delete(folder, recursive: true);
 }

@@ -2,7 +2,7 @@
 name: maccyplus
 description: >-
   Configure MaccyPlus for Windows from Git Bash or PowerShell. Use for
-  clipboard rules, actions, global shortcuts, terminal apps, plugins, or
+  clipboard rules, actions, global shortcuts, app settings, terminal apps, plugins, or
   clipboard history. Start with the live provider catalog before editing rules.
 ---
 
@@ -58,14 +58,16 @@ parameter names and kinds, value kinds, match modes, and shortcut grammar.
 | `terminals` | `list`, `add <program.exe>`, `remove <program.exe>`, `reset` |
 | `plugins` | `list`, `enable <package-id>`, `disable <package-id>` |
 | `folders` | `list`, `add <path>`, `remove <path>` |
+| `settings` | `list`, `get <key>`, `set <key> <value>`, `reset <key>` |
 | `history` | `list [--limit N] [--label L] [--search Q] [--pinned] [--full]`, `get <id>`, `add [--text T or stdin] [--label L] [--note N] [--pin] [--copy]`, `update <id> [--label L] [--note N]`, `pin <id>`, `unpin <id>`, `top <id>`, `copy <id>`, `delete <id>` |
 
 Pass rule JSON with `--json '<json>'`, `--file <path>`, or redirected stdin.
 `add` and `update` take one rule object. `update` replaces the rule under
 the supplied ID. Fetch it with `get` before editing. `import` replaces the
 entire rule set with an array. Use `rules export` to save a snapshot. `move`
-uses zero-based indices. A running app reloads successful edits. Rules,
-terminals, plugins, and folders also work while the app is closed. History
+uses zero-based indices. The CLI asks the running app to reload after an edit.
+A missing acknowledgement prints a warning to stderr and keeps exit code `0`.
+Rules, terminals, plugins, folders, and settings also work while the app is closed. History
 requires the running app in the current Windows session. The Settings Plugins
 page handles remote marketplace installation and removal.
 
@@ -77,6 +79,15 @@ JSON and pass the uppercase strings through unchanged. `plugins list` returns
 `id`, `name`, and `providers`. Each provider has `id`, `name`, `kind`,
 and `engine`. The package list shows active providers. Enable and disable
 return the updated list of disabled package IDs.
+
+`settings list` returns the supported `settings.json` keys and values. Use
+`settings get historySize`, `settings set historySize 300`, or
+`settings reset historySize`. Use JSON for types such as booleans, numbers,
+arrays, and null. Plain text such as `fuzzy` is treated as a string. An
+unknown key, invalid value, or out-of-range number exits with code `1`.
+The app manages window size and position. Set `ignoreOnlyNextEvent` to
+`true` to pause for one copy, or set `ignoreEvents` to `false` to clear
+both pause settings.
 
 History items have `id`, `index`, `kind` (`text`, `image`, or `file`),
 `title`, `text`, `label`, `note`, `pin`, `app`, `copies`,
@@ -105,14 +116,16 @@ For example, use `builtin.kind` with `{"kind":"text"}`, `builtin.regex` with
 The first action is the rule's default. Order rules by priority. A
 per-action shortcut runs that action on the current clipboard, independent
 of the conditions. The global default-action shortcut uses the first
-matching rule. Use `ctrl`, `alt`, `shift`, and `win` modifiers joined by
-`+`. Imported `cmd` means Win and `opt` means Alt. The latest copy must
+matching rule. Use modifiers joined by `+`, as in `Win+Ctrl+Alt+Shift+X`.
+The parser accepts any modifier order. Imported `cmd` means Win and `opt` means Alt. The latest copy must
 be eligible for the requested action. If recording was paused or the
 latest copy was ignored, the shortcut sends nothing.
 
 - Use program names such as `Code.exe` in the terminal list and in the
   `bundleID` parameter for `builtin.sourceApp` and `builtin.openInApp`.
   Common Mac bundle IDs are mapped to their Windows equivalents.
+  Ask the user to approve the target in Settings before using Open in app
+  automatically. Manual runs work without that approval.
 - `builtin.revealInFinder` reveals a path in Explorer. `builtin.openFile`
   reveals executable programs and scripts and opens other files with their
   default programs.

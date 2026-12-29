@@ -21,11 +21,12 @@ public static class CommandLine
 {
     private const string Namespaces = "Expected 'rules', 'terminals', 'plugins', or 'folders'.";
     private const string Usage = """
-        Usage: maccyplus <rules|terminals|plugins|folders|history> <command>
+        Usage: maccyplus <rules|terminals|plugins|folders|settings|history> <command>
           rules list|get|add|update|remove|move|enable|disable|import|export|describe
           terminals list|add|remove|reset
           plugins list|enable|disable
           folders list|add|remove
+          settings list|get <key>|set <key> <value>|reset <key>
           history --help
           --version
         """;
@@ -66,6 +67,7 @@ public static class CommandLine
                 {
                     "rules" => Rules(args[1..]),
                     "terminals" or "plugins" or "folders" => Settings(args[0], args[1..]),
+                    "settings" => Preferences(args[1..]),
                     "history" => History(args[1..]),
                     _ => Fail($"Unknown command: {args[0]}. " + Namespaces),
                 };
@@ -126,7 +128,7 @@ public static class CommandLine
                 Validate(rule, Catalog(ReadSettings()));
             }
 
-            var store = new RuleStore(folder, protector, new QuietLog());
+            using var store = new RuleStore(folder, protector, new QuietLog(), watch: false);
             if (sub is "list" or "export") return Emit(store.Snapshot());
             if (sub == "get")
             {
@@ -203,6 +205,25 @@ public static class CommandLine
                 if (rows[i] is JsonObject row && RuleJson.Text(row, "id") == (canonical ?? id))
                     return i;
             throw new ActionException($"No rule with id {id}.");
+        }
+
+        private int Preferences(string[] args)
+        {
+            var bridge = new SettingsBridge(folder, new QuietLog());
+            switch (args)
+            {
+                case ["list"]: return Emit(bridge.ListSettings());
+                case ["get", var key]: return Emit(bridge.GetSetting(key));
+                case ["set", var key, var value]:
+                    var saved = bridge.SetSetting(key, value);
+                    Poke();
+                    return Emit(saved);
+                case ["reset", var key]:
+                    var reset = bridge.ResetSetting(key);
+                    Poke();
+                    return Emit(reset);
+                default: return Fail("Usage: settings list|get <key>|set <key> <value>|reset <key>");
+            }
         }
 
         private int Settings(string group, string[] args)
@@ -350,8 +371,8 @@ public static class CommandLine
 
         private void Poke()
         {
-            try { history?.Poke().GetAwaiter().GetResult(); }
-            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException) { }
+            if (history?.Poke().GetAwaiter().GetResult() == false)
+                error.WriteLine("Changes were saved, but the running MaccyPlus app did not acknowledge the reload.");
         }
 
         private JsonNode ReadInput(string[] args)

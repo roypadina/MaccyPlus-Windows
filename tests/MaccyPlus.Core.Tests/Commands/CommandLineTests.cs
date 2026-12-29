@@ -75,6 +75,91 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("is the app running", result.Error);
     }
 
+    [Theory]
+    [InlineData("server", "[]")]
+    [InlineData("username", "{}")]
+    public void InvalidNtfyRoutingIsRejectedBeforeTheRuleIsSaved(string key, string value)
+    {
+        var before = Run("", "rules", "export").Output;
+        var add = Run($$$$"""
+            {"actions":[{"provider":"builtin.ntfy","params":{"topic":"sample","password":"fake-token","{{{{key}}}}":{{{{value}}}}}}]}
+            """, "rules", "add");
+        Assert.Equal(1, add.Code);
+        Assert.Contains(key, add.Error);
+        Assert.Equal(before, Run("", "rules", "export").Output);
+    }
+
+    [Fact]
+    public void DuplicateActionIdsAreRejectedAcrossTheEntireImportAndSubsequentWrites()
+    {
+        const string actionId = "468BFC90-5A7E-4270-9523-CD6E579D39F0";
+        var first = $$$$"""{"actions":[{"id":"{{{{actionId}}}}","provider":"builtin.openURL"}]}""";
+        var second = $$$$"""{"actions":[{"id":"{{{{actionId.ToLowerInvariant()}}}}","shortcut":"cmd+opt+c"}]}""";
+        Assert.Equal(0, Run(first, "rules", "add").Code);
+        var before = Run("", "rules", "export").Output;
+        Assert.Equal(1, Run(second, "rules", "add").Code);
+        Assert.Equal(1, Run($"[{first},{second}]", "rules", "import").Code);
+        Assert.Equal(before, Run("", "rules", "export").Output);
+    }
+
+    [Fact]
+    public void NullRuleParametersAreNormalizedToEmptyObjects()
+    {
+        var result = Run("""
+            {"conditions":[{"id":"468BFC90-5A7E-4270-9523-CD6E579D39F0","provider":"builtin.kind","params":null}],
+            "actions":[{"provider":"builtin.openURL","params":null}]}
+            """, "rules", "add");
+        Assert.Equal(0, result.Code);
+        var rule = JsonNode.Parse(result.Output)!;
+        Assert.Empty(rule["conditions"]![0]!["params"]!.AsObject());
+        Assert.Empty(rule["actions"]![0]!["params"]!.AsObject());
+    }
+
+    [Fact]
+    public void PreferencesUseTheSettingsJsonKeysAndSaveUnderTheAppLock()
+    {
+        var file = Path.Combine(folder, "settings.json");
+        File.WriteAllText(file, """
+            {"windowSize":{"width":555,"height":444},"windowPosition":{"x":0.25,"y":0.75},"futureKey":true}
+            """);
+        var list = JsonNode.Parse(Run("", "settings", "list").Output)!.AsObject();
+        Assert.Equal(200, (int)list["historySize"]!);
+        Assert.False(list.ContainsKey("windowSize"));
+        Assert.False(list.ContainsKey("windowPosition"));
+
+        Assert.Equal(0, Run("", "settings", "set", "historySize", "999").Code);
+        Assert.Equal(0, Run("", "settings", "set", "searchMode", "fuzzy").Code);
+        Assert.Equal(0, Run("", "settings", "set", "terminalApps", """["sample.exe"]""").Code);
+        Assert.Equal(0, Run("", "settings", "set", "popup", "alt+win+x").Code);
+        Assert.Equal(0, Run("", "settings", "set", "ignoreOnlyNextEvent", "true").Code);
+        Assert.True((bool)JsonNode.Parse(Run("", "settings", "get", "ignoreEvents").Output)!);
+        Assert.Equal(0, Run("", "settings", "set", "ignoreEvents", "false").Code);
+        Assert.False((bool)JsonNode.Parse(Run("", "settings", "get", "ignoreOnlyNextEvent").Output)!);
+        Assert.Equal(0, Run("", "settings", "reset", "historySize").Code);
+        Assert.Equal(200, (int)JsonNode.Parse(Run("", "settings", "get", "historySize").Output)!);
+
+        var store = new SettingsStore(folder, new RuleLog());
+        Assert.Equal(SearchMode.Fuzzy, store.Current.SearchMode);
+        Assert.Equal("sample.exe", Assert.Single(store.Current.TerminalApps));
+        Assert.Equal("alt+win+x", store.Current.PopupShortcut);
+        Assert.Equal(new WindowSize(555, 444), store.Current.WindowSize);
+        Assert.Equal(new WindowPosition(0.25, 0.75), store.Current.WindowPosition);
+        Assert.True((bool)JsonNode.Parse(File.ReadAllText(file))!["futureKey"]!);
+
+        var before = File.ReadAllText(file);
+        foreach (var (key, value) in new[]
+        {
+            ("historySize", "\"42\""), ("historySize", "1000"), ("ignoreEvents", "no"), ("searchMode", "unknown"),
+            ("terminalApps", "[null]"), ("unknown", "true"), ("windowSize", "{}"), ("popup", "bad shortcut"),
+        })
+        {
+            var result = Run("", "settings", "set", key, value);
+            Assert.Equal(1, result.Code);
+            Assert.EndsWith(".", result.Error.Trim());
+        }
+        Assert.Equal(before, File.ReadAllText(file));
+    }
+
     private (int Code, string Output, string Error) Run(string stdin, params string[] args)
     {
         using var output = new StringWriter();

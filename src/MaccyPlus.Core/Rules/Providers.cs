@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json.Nodes;
 
 namespace MaccyPlus.Core;
@@ -74,21 +75,67 @@ public sealed class ActionException(string message) : Exception(message);
 /// <summary>Every condition and action by id. A later registration of the same id is refused, so a plugin cannot take over a built-in.</summary>
 public sealed class ProviderRegistry
 {
-    private readonly Dictionary<string, IConditionProvider> conditions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, IActionProvider> actions = new(StringComparer.Ordinal);
+    private sealed record Providers(ImmutableDictionary<string, IConditionProvider> Conditions,
+        ImmutableDictionary<string, IActionProvider> Actions);
+    private readonly object gate = new();
+    private volatile Providers providers = new(ImmutableDictionary.Create<string, IConditionProvider>(StringComparer.Ordinal),
+        ImmutableDictionary.Create<string, IActionProvider>(StringComparer.Ordinal));
 
-    public IReadOnlyCollection<IConditionProvider> Conditions => conditions.Values;
-    public IReadOnlyCollection<IActionProvider> Actions => actions.Values;
+    internal object Revision => providers;
+    public IReadOnlyCollection<IConditionProvider> Conditions => providers.Conditions.Values.ToImmutableArray();
+    public IReadOnlyCollection<IActionProvider> Actions => providers.Actions.Values.ToImmutableArray();
 
-    public bool Add(IConditionProvider provider) => conditions.TryAdd(provider.Descriptor.Id, provider);
-    public bool Add(IActionProvider provider) => actions.TryAdd(provider.Descriptor.Id, provider);
-    public IConditionProvider? Condition(string id) => conditions.GetValueOrDefault(id);
-    public IActionProvider? Action(string id) => actions.GetValueOrDefault(id);
+    public bool Add(IConditionProvider provider)
+    {
+        lock (gate)
+        {
+            var id = provider.Descriptor.Id;
+            if (providers.Conditions.ContainsKey(id)) return false;
+            providers = providers with { Conditions = providers.Conditions.Add(id, provider) };
+            return true;
+        }
+    }
+
+    public bool Add(IActionProvider provider)
+    {
+        lock (gate)
+        {
+            var id = provider.Descriptor.Id;
+            if (providers.Actions.ContainsKey(id)) return false;
+            providers = providers with { Actions = providers.Actions.Add(id, provider) };
+            return true;
+        }
+    }
+
+    public IConditionProvider? Condition(string id) => providers.Conditions.GetValueOrDefault(id);
+    public IActionProvider? Action(string id) => providers.Actions.GetValueOrDefault(id);
+
+    internal bool TryGetAction(string id, object? expected, out IActionProvider? action)
+    {
+        var snapshot = providers;
+        if (expected is null || ReferenceEquals(snapshot, expected))
+        {
+            action = snapshot.Actions.GetValueOrDefault(id);
+            return true;
+        }
+        action = null;
+        return false;
+    }
 
     /// <summary>Everything that belongs to a package; the built-ins stay.</summary>
-    public void RemovePlugins()
+    public void RemovePlugins() => ReplacePlugins([], []);
+
+    internal void ReplacePlugins(IEnumerable<IConditionProvider> conditions, IEnumerable<IActionProvider> actions)
     {
-        foreach (var id in conditions.Values.Where(p => p.Descriptor.PluginId is not null).Select(p => p.Descriptor.Id).ToList()) conditions.Remove(id);
-        foreach (var id in actions.Values.Where(p => p.Descriptor.PluginId is not null).Select(p => p.Descriptor.Id).ToList()) actions.Remove(id);
+        lock (gate)
+        {
+            var nextConditions = providers.Conditions.RemoveRange(providers.Conditions.Values
+                .Where(p => p.Descriptor.PluginId is not null).Select(p => p.Descriptor.Id)).ToBuilder();
+            var nextActions = providers.Actions.RemoveRange(providers.Actions.Values
+                .Where(p => p.Descriptor.PluginId is not null).Select(p => p.Descriptor.Id)).ToBuilder();
+            foreach (var provider in conditions) nextConditions.TryAdd(provider.Descriptor.Id, provider);
+            foreach (var provider in actions) nextActions.TryAdd(provider.Descriptor.Id, provider);
+            providers = new(nextConditions.ToImmutable(), nextActions.ToImmutable());
+        }
     }
 }
