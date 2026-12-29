@@ -1,0 +1,186 @@
+using System.Diagnostics;
+using System.Windows;
+using System.Windows.Controls;
+using MaccyPlus.App.Platform;
+using MaccyPlus.Core;
+using PadinaDesign;
+using PadinaKit;
+using static PadinaDesign.PD;
+
+namespace MaccyPlus.App.Settings;
+
+internal sealed partial class SettingsPages
+{
+    private const string DefaultShortcutName = "Global shortcut for default action";
+    private const string DefaultShortcutHelp = "Runs the first matching rule's default action on the most recently copied item.";
+    private readonly List<(PDLine Row, HotkeySlot? Slot, Func<AppSettings, string?>? Local)> shortcuts = [];
+    private TextBlock? modifierNote, recordingNote, storageNote;
+
+    private PDPane General()
+    {
+        shortcuts.Clear();
+        var s = model.Settings.Current;
+        var note = modifierNote = Text(ModifierWords(s), PDFont.Small, PDColor.SecondaryInk, wrap: true);
+        note.Unloaded += (_, _) => { if (ReferenceEquals(modifierNote, note)) modifierNote = null; };
+        return new(
+            new PDGroup("", StartWithWindows()),
+            UpdateSettings.Group(model.Kit.Updater),
+            new PDGroup("", new PDBlock(Small("MaccyPlus Guide", () => model.Kit.Guide.ShowTour(),
+                "A short tour of the history, actions, rules and shortcuts"))),
+            UsageSettings.Group(model.Kit.Usage, "Never what you copied, rule or plugin names, or the apps you use or ignore.", owner),
+            new PDGroup("",
+                Shortcut("Open", s.PopupShortcut, value => Set(x => x with { PopupShortcut = value }), new(HotkeyPurpose.Popup),
+                    "Press again while holding the modifiers to select the next item. Release the modifiers to confirm."),
+                Shortcut("Pin", s.PinShortcut, value => Set(x => x with { PinShortcut = value }), local: x => x.PinShortcut),
+                Shortcut("Delete", s.DeleteShortcut, value => Set(x => x with { DeleteShortcut = value }), local: x => x.DeleteShortcut),
+                Shortcut("Preview", s.TogglePreviewShortcut, value => Set(x => x with { TogglePreviewShortcut = value }), local: x => x.TogglePreviewShortcut)),
+            new PDGroup("", new PDPicker<SearchMode>("Search", [
+                (SearchMode.Exact, "Exact"), (SearchMode.Fuzzy, "Fuzzy"),
+                (SearchMode.Regexp, "Regular expressions"), (SearchMode.Mixed, "Mixed"),
+            ], s.SearchMode, value => Set(x => x with { SearchMode = value }))),
+            new PDGroup("Behavior",
+                Switch("Paste automatically", s.PasteByDefault, (x, on) => x with { PasteByDefault = on }),
+                Switch("Paste without formatting", s.RemoveFormattingByDefault, (x, on) => x with { RemoveFormattingByDefault = on }),
+                new PDBlock(modifierNote)),
+            new PDGroup("", new PDBlock(Small("Notifications and sounds", () => OpenWindowsSettings("ms-settings:notifications"),
+                "Open Windows notification settings"))));
+    }
+
+    private FrameworkElement StartWithWindows()
+    {
+        const string title = "Start with Windows";
+        // Pictures and UI tests do not read or write the real startup entry.
+        if (owner is null) return new PDToggle(title, false, _ => { });
+        var start = new SignInStart("MaccyPlus", Environment.ProcessPath!, "--background");
+        PDToggle toggle = null!;
+        var changedInWindows = Small("Open Startup Settings…", () => OpenWindowsSettings("ms-settings:startupapps"));
+        var state = SignInState.Off;
+        Try(() => state = start.State, "The Windows startup setting could not be read.");
+        toggle = new(title, state == SignInState.On, on =>
+        {
+            Try(() =>
+            {
+                if (on) start.TurnOn();
+                else start.TurnOff();
+                state = start.State;
+            }, "The Windows startup setting could not be changed.");
+            Apply();
+        });
+        Apply();
+        var group = V(4, toggle, changedInWindows.Margin(16, 0, 16, 7));
+
+        // Windows may change its Startup Apps setting while this page is open.
+        void OnActivated(object? sender, EventArgs e)
+        {
+            if (Try(() => state = start.State, "The Windows startup setting could not be read.")) Apply();
+        }
+        group.Loaded += (_, _) => owner.Activated += OnActivated;
+        group.Unloaded += (_, _) => owner.Activated -= OnActivated;
+        return group;
+
+        void Apply()
+        {
+            toggle.On = state == SignInState.On;
+            var off = state == SignInState.SwitchedOffInWindows;
+            toggle.Problem = off ? "Start with Windows is turned off in Windows Startup Apps." : "";
+            changedInWindows.Visibility = off ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void OpenWindowsSettings(string uri)
+    {
+        if (owner is null) return;
+        try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true })?.Dispose(); }
+        catch (System.ComponentModel.Win32Exception) { model.Notices.Show("Windows Settings could not be opened."); }
+    }
+
+    private PDToggle Switch(string label, bool on, Func<AppSettings, bool, AppSettings> edit, string caption = "")
+    {
+        PDToggle toggle = null!;
+        toggle = new(label, on, value => { if (!Set(s => edit(s, value))) toggle.On = !value; }, caption);
+        return toggle;
+    }
+
+    private PDLine Shortcut(string title, string? value, Action<string?> save, HotkeySlot? slot = null,
+        string caption = "", Func<AppSettings, string?>? local = null)
+    {
+        var shown = Hotkey.TryParse(value, out var key) ? key.Text : value ?? "";
+        var row = new PDShortcut(title, shown, text =>
+        {
+            // The recorder sees the physical Delete key, while imported Mac "delete" means Backspace.
+            if (text.EndsWith("+Delete", StringComparison.Ordinal)) text = text[..^6] + "ForwardDelete";
+            save(text.Length == 0 ? null : text);
+            UpdateShortcutStates();
+        }, model.SuspendShortcuts, caption);
+        var entry = (row, slot, local);
+        shortcuts.Add(entry);
+        row.Loaded += (_, _) =>
+        {
+            if (!shortcuts.Contains(entry)) shortcuts.Add(entry);
+            UpdateShortcutStates();
+        };
+        row.Unloaded += (_, _) => shortcuts.Remove(entry);
+        SetShortcutState(entry);
+        return row;
+    }
+
+    private void UpdateShortcutStates()
+    {
+        foreach (var entry in shortcuts) SetShortcutState(entry);
+    }
+
+    private void SetShortcutState((PDLine Row, HotkeySlot? Slot, Func<AppSettings, string?>? Local) entry)
+    {
+        if (entry.Slot is { } slot)
+        {
+            model.Shortcuts.TryGetValue(slot, out var state);
+            entry.Row.Problem = state?.Problem ?? state?.Warning ?? "";
+        }
+        else if (entry.Local is { } local) entry.Row.Problem = LocalShortcutState(local);
+    }
+
+    private string LocalShortcutState(Func<AppSettings, string?> local)
+    {
+        var s = model.Settings.Current;
+        var value = local(s);
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        if (!Hotkey.TryParse(value, out var key)) return "Enter a valid shortcut";
+        if (HotkeyPlan.Reserved(key) is { } reserved) return reserved;
+
+        bool Same(string? spec) => Hotkey.TryParse(spec, out var other) && other == key;
+        var localKeys = new (string Name, string? Spec)[] { ("Pin", s.PinShortcut), ("Delete", s.DeleteShortcut), ("Preview", s.TogglePreviewShortcut) };
+        if (localKeys.Count(pair => Same(pair.Spec)) > 1) return "Also used by another history shortcut";
+        var globalKeys = new[] { s.PopupShortcut, s.RunDefaultActionShortcut }
+            .Concat(model.Rules.Rules.SelectMany(rule => rule.Actions.Select(action => action.Shortcut)));
+        if (globalKeys.Any(Same)) return "Also used by a MaccyPlus global shortcut";
+        return HotKeys.TypesLetter(key.Modifiers, key.VirtualKey)
+            ? "This shortcut also types a character with AltGr on your current keyboard" : "";
+    }
+
+    private PDLine DefaultShortcut() => Shortcut(DefaultShortcutName, model.Settings.Current.RunDefaultActionShortcut,
+        value => Set(x => x with { RunDefaultActionShortcut = value }), new(HotkeyPurpose.DefaultAction), DefaultShortcutHelp);
+
+    private void UpdateGeneralStatus()
+    {
+        if (modifierNote is not null) modifierNote.Text = ModifierWords(model.Settings.Current);
+        if (recordingNote is not null && recordingStatus is not null)
+        {
+            var settings = model.Settings.Current;
+            pause!.On = settings.IgnoreEvents;
+            nextCopy!.On = settings.IgnoreEvents && settings.IgnoreOnlyNextEvent;
+            recordingNote.Text = model.NotRecording ?? "";
+            recordingStatus.Visibility = model.NotRecording is null ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (storageNote is not null) storageNote.Text = DiskWords(model.Store.Size);
+    }
+
+    private static string ModifierWords(AppSettings s) =>
+        $"Customize the behavior when selecting an item.\n" +
+        $"• Select with {Keys(ItemAction.Copy, s)} pressed to copy the item.\n" +
+        $"• Select with {Keys(ItemAction.Paste, s)} pressed to copy and paste the item.\n" +
+        $"• Select with {Keys(ItemAction.PasteWithoutFormatting, s)} pressed to copy, clear formatting, and paste the item.";
+
+    // Modifier names must follow the same mapping as the history popup.
+    private static string Keys(ItemAction action, AppSettings s) =>
+        ItemActions.ModifiersFor(action, s).ToString().Replace(", ", "+", StringComparison.Ordinal);
+}
