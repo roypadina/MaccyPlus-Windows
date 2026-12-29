@@ -6,3 +6,9 @@ pin `external/maccyplus` has passed one. States: `to do`, `done` and the commit 
 
 | What | Mac | Date | State |
 |---|---|---|---|
+| The rule action that runs an Apple Shortcut; Windows runs PowerShell commands, each approved on this PC | – | 2026-12-30 | not for Windows: PowerShell commands do this job; an imported action is kept and shown as unavailable |
+| Choice of the menu bar icon and hiding it | – | 2026-12-30 | not for Windows: Windows itself shows or hides icons in the taskbar |
+| How often the clipboard is checked | – | 2026-12-30 | not for Windows: Windows tells the app about each copy |
+| Rules open programs and scripts | – | 2026-12-30 | not for Windows: they are shown in their folder instead of started |
+| A rule that runs by itself uploads copied files | – | 2026-12-30 | not for Windows: files go out only when the user runs the action |
+| Texts in other languages | – | 2026-12-30 | no answer yet |
