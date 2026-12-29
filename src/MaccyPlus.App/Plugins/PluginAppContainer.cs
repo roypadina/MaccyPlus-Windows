@@ -61,6 +61,21 @@ internal static class PluginAppContainer
         }
     }
 
+    /// <summary>Before uninstalling. Goes through all of them; the first failure is told at the end.</summary>
+    internal static void RemoveAll()
+    {
+        lock (Gate)
+        {
+            Exception? failure = null;
+            using (var catalog = Registry.CurrentUser.OpenSubKey(Catalog, writable: true))
+                foreach (var name in catalog?.GetValueNames().Where(n => n.StartsWith(ProfilePrefix, StringComparison.Ordinal)) ?? [])
+                    try { Delete(name, catalog); }
+                    catch (Exception e) when (e is IOException or Win32Exception) { failure ??= e; }
+            if (failure is not null) throw failure;
+            Registry.CurrentUser.DeleteSubKeyTree(@"Software\MaccyPlus", throwOnMissingSubKey: false);
+        }
+    }
+
     private static void Delete(string name, RegistryKey? catalog)
     {
         Check(DeleteAppContainerProfile(name), nameof(DeleteAppContainerProfile));

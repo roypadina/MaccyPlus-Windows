@@ -13,7 +13,7 @@ internal static class Cleanup
         foreach (var (remove, problem) in new (Action, string)[]
         {
             (SignIn().TurnOff, "Could not turn off start at sign-in."),
-            (PluginEntryPoints.Cleanup, "Could not remove the plugin containers."),
+            (PluginAppContainer.RemoveAll, "Could not remove the plugin containers."),
             (ToastNotificationManagerCompat.Uninstall, "Could not remove Windows notification registration."),
         })
         {

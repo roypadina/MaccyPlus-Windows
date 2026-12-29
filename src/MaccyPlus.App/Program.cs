@@ -18,7 +18,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args is ["--plugin-host"]) return PluginEntryPoints.RunHost();
+        if (WindowsPluginHost.TryRun(args, out var exitCode)) return exitCode;
         try { return Run(StartOptions.Read(args)); }
         catch (Exception e) when (e is ArgumentException or CryptographicException or IOException or TimeoutException or UnauthorizedAccessException)
         {
@@ -94,7 +94,7 @@ internal static class Program
                 using var icon = typeof(Program).Assembly.GetManifestResourceStream("MaccyPlus.ico")!;
                 var picture = new IconBitmapDecoder(icon, BitmapCreateOptions.None, BitmapCacheOption.OnLoad)
                     .Frames.MaxBy(frame => frame.PixelWidth);
-                PDLook.Start(app, AppName, new PDAccent(0x4A41BD, 0xB4BCFF), picture);
+                PDLook.Start(app, AppName, new PDAccent(0x2F66A8, 0xA3CBF5), picture);
                 var kit = KitApp.From(typeof(Program).Assembly, AppName, "maccyplus-windows",
                     "https://github.com/roypadina/MaccyPlus-Windows", FileLog.DataDirectory);
                 model = new AppModel(app, kit, log);
