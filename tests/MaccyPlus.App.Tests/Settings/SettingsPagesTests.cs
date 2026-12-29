@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -10,6 +11,7 @@ using MaccyPlus.App.Settings;
 using MaccyPlus.Core;
 using PadinaDesign;
 using Pictures;
+using Path = System.IO.Path;
 
 namespace MaccyPlus.App.Tests;
 
@@ -175,6 +177,271 @@ public sealed class SettingsPagesTests
             Assert.DoesNotContain(target, Ui.Words(settings.Pages));
         });
     }
+
+    [Fact]
+    public void TypingAProgramWaitsForFocusLossAndNeverApprovesIt()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            var action = new ActionConfig { Provider = BuiltinProviders.OpenInAppId, Params = new() { ["bundleID"] = "sample.exe" } };
+            var rule = new ActionRule { Name = "Open by itself", AutoRunDefault = true, Actions = [action] };
+            sample.Model.Rules.Update(rules => { rules.Clear(); rules.Add(rule); });
+            using var settings = new SettingsPages(sample.Model, page: "Actions", rule: rule.Id);
+            using var view = new HiddenView(settings.Pages, 1010, 1200);
+            var application = Ui.Find<TextBox>(settings.Pages, "Application");
+            const string target = @"C:\Program Files\Sample\viewer.exe";
+            Type(application, "viewer.exe");
+            Assert.Equal("sample.exe", (string?)sample.Model.Rules.Rules.Single().Actions.Single().Params["bundleID"]);
+            Assert.True(settings.HasDraft);
+            Assert.NotNull(settings.BusyWith);
+            MoveFocus(application, Ui.Find<TextBox>(settings.Pages, "Rule name"));
+            Assert.Equal("viewer.exe", (string?)sample.Model.Rules.Rules.Single().Actions.Single().Params["bundleID"]);
+            Assert.False(sample.Model.Approvals.IsAppApproved(action.Id, target));
+            Assert.False(sample.Model.Approvals.IsAppApproved(action.Id, @"C:\Program Files\Sample\viewer"));
+            Assert.Contains(target, Ui.Words(settings.Pages));
+            Ui.Click(settings.Pages, "Allow This App");
+            Assert.True(sample.Model.Approvals.IsAppApproved(action.Id, target));
+        });
+    }
+
+    [Fact]
+    public void OnlyACompletedProgramChoiceSavesAndApprovesTheSelection()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            var action = new ActionConfig { Provider = BuiltinProviders.OpenInAppId, Params = new() { ["bundleID"] = "sample.exe" } };
+            var rule = new ActionRule { Name = "Open by itself", AutoRunDefault = true, Actions = [action] };
+            sample.Model.Rules.Update(rules => { rules.Clear(); rules.Add(rule); });
+            Action<string>? choose = null;
+            using var settings = new SettingsPages(sample.Model, page: "Actions", rule: rule.Id)
+            {
+                ProgramChoice = (picked, allowAppId) => { Assert.True(allowAppId); choose = picked; },
+            };
+            using var view = new HiddenView(settings.Pages, 1010, 1200);
+            const string target = @"C:\Program Files\Sample\viewer.exe";
+            Ui.Click(settings.Pages, "Choose Application");
+            Assert.False(sample.Model.Approvals.IsAppApproved(action.Id, target));
+            Assert.Equal("sample.exe", (string?)sample.Model.Rules.Rules.Single().Actions.Single().Params["bundleID"]);
+            Assert.NotNull(choose);
+            choose("viewer.exe");
+            Assert.True(sample.Model.Approvals.IsAppApproved(action.Id, target));
+            Assert.Equal("viewer.exe", Ui.Find<TextBox>(settings.Pages, "Application").Text);
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RemovingAPrivateServerAsksOnceAboutTheDraftTopic(bool sendPublicly)
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            var rule = AddNtfyRule(sample);
+            var asked = 0;
+            using var settings = new SettingsPages(sample.Model, page: "Actions", rule: rule.Id)
+            {
+                Confirmation = (title, question, _) =>
+                {
+                    asked++;
+                    Assert.Equal("Send to ntfy.sh instead?", title);
+                    Assert.Contains("team-updates", question);
+                    Assert.Equal("https://example.com", RouteValue(sample, "server"));
+                    Assert.Equal("demo", RouteValue(sample, "topic"));
+                    return sendPublicly;
+                },
+            };
+            using var view = new HiddenView(settings.Pages, 1010, 1200);
+            var server = Ui.Find<TextBox>(settings.Pages, "Server");
+            var topic = Ui.Find<TextBox>(settings.Pages, "Topic");
+            var user = Ui.Find<TextBox>(settings.Pages, "Username");
+            var name = Ui.Find<TextBox>(settings.Pages, "Rule name");
+            Type(server, "https:/");
+            Assert.Equal("https://example.com", RouteValue(sample, "server"));
+            MoveFocus(server, name);
+            Assert.Contains("valid server address", AutomationProperties.GetItemStatus(server));
+            Assert.Equal("https://example.com", RouteValue(sample, "server"));
+            Assert.Equal(0, asked);
+
+            server.Clear();
+            MoveFocus(server, topic);
+            Type(topic, "team-updates");
+            MoveFocus(topic, user);
+            Type(user, "sam");
+            Assert.Equal("demo", RouteValue(sample, "topic"));
+            Assert.Equal("", RouteValue(sample, "username"));
+            Assert.True(settings.HasDraft);
+            MoveFocus(user, name);
+            MoveFocus(server, name);
+            Assert.Equal(1, asked);
+            var expectedServer = sendPublicly ? "" : "https://example.com";
+            Assert.Equal(expectedServer, RouteValue(sample, "server"));
+            Assert.Equal(expectedServer, server.Text);
+            Assert.Equal("team-updates", RouteValue(sample, "topic"));
+            Assert.Equal("sam", RouteValue(sample, "username"));
+            Assert.False(settings.HasDraft);
+        });
+    }
+
+    [Fact]
+    public void EnterNavigationAndClosingSaveOpenRuleFields()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            var rule = AddNtfyRule(sample);
+            var window = new SettingsWindow(sample.Model, "Actions");
+            var content = (FrameworkElement)window.Content;
+            window.Content = null;
+            using var view = new HiddenView(content, 1010, 880);
+            var pages = Assert.Single(Ui.Parts<PDSettings>(view.Content));
+            Ui.Find<ListBox>(pages, "Rules").SelectedIndex = 0;
+            var pattern = Ui.Find<TextBox>(pages, "Pattern");
+            Type(pattern, "^demo");
+            Assert.Equal("^sample", (string?)sample.Model.Rules.Rules.Single().Conditions.Single().Params["pattern"]);
+            pattern.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, view.Source, 0, Key.Enter)
+                { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Assert.Equal("^demo", (string?)sample.Model.Rules.Rules.Single().Conditions.Single().Params["pattern"]);
+            Type(Ui.Find<TextBox>(pages, "Rule name"), "New name");
+            Assert.Equal(rule.Name, sample.Model.Rules.Rules.Single().Name);
+            pages.Go("Ignore");
+            Assert.Equal("New name", sample.Model.Rules.Rules.Single().Name);
+            pages.Go("Actions");
+            Type(Ui.Find<TextBox>(pages, "Server"), "https://example.net");
+            Assert.Equal("https://example.com", RouteValue(sample, "server"));
+            window.Close();
+            Assert.Equal("https://example.net", RouteValue(sample, "server"));
+        });
+    }
+
+    [Fact]
+    public void TurnOffReadsBackTheRecordingStateWhenSavingFails()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            Assert.True(sample.Model.Settings.Update(s => s with { Size = 42 }));
+            var backup = Path.Combine(sample.Folder, "settings.json.bak");
+            File.Delete(backup);
+            Directory.CreateDirectory(backup);
+            using var settings = new SettingsPages(sample.Model, page: "Advanced");
+            using var view = new HiddenView(settings.Pages, 1010, 620);
+            Ui.Find<CheckBox>(settings.Pages, "Turn off").IsChecked = true;
+            Assert.False(Ui.Find<CheckBox>(settings.Pages, "Turn off").IsChecked);
+            Assert.False(sample.Model.Settings.Current.IgnoreEvents);
+            Assert.Contains(Ui.Words(settings.Pages), text => text.Contains("Settings could not be saved.", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public void RepairIsOfferedOnEveryPageAndExplainsTheResult()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            File.WriteAllText(Path.Combine(sample.Folder, "settings.json"), "{");
+            File.Delete(Path.Combine(sample.Folder, "settings.json.bak"));
+            Assert.False(sample.Model.Settings.Reload());
+            var asked = 0;
+            using var settings = new SettingsPages(sample.Model)
+            {
+                Confirmation = (_, message, _) =>
+                {
+                    asked++;
+                    Assert.Contains("keep the damaged file", message);
+                    Assert.Contains("start with new settings", message);
+                    Assert.Contains("Recording stays off", message);
+                    return false;
+                },
+            };
+            using var view = new HiddenView(settings.Pages, 1010, 620);
+            foreach (var page in SettingsWindow.PageNames)
+            {
+                settings.Pages.Go(page);
+                Ui.Click(settings.Pages, "Repair Settings…");
+            }
+            Assert.Equal(SettingsWindow.PageNames.Length, asked);
+            Assert.True(sample.Model.Settings.Broken);
+        });
+    }
+
+    [Fact]
+    public void ChangingDisplaysAndResettingPositionSaveIndependently()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            var position = new WindowPosition(0.2, 0.3);
+            sample.Model.Settings.Update(s => s with { PopupPosition = PopupPosition.LastPosition, PopupScreen = 1, WindowPosition = position });
+            using var settings = new SettingsPages(sample.Model, page: "Appearance");
+            using var view = new HiddenView(settings.Pages, 1010, 820);
+            Ui.Select(settings.Pages, "Popup at", "Last position (Display 2)");
+            Assert.Equal(2, sample.Model.Settings.Current.PopupScreen);
+            Assert.Equal(position, sample.Model.Settings.Current.WindowPosition);
+            Ui.Click(settings.Pages, "Reset position");
+            Assert.Equal(new AppSettings().WindowPosition, sample.Model.Settings.Current.WindowPosition);
+            Assert.Equal(2, sample.Model.Settings.Current.PopupScreen);
+        });
+    }
+
+    private static ActionRule AddNtfyRule(Sample sample)
+    {
+        var action = new ActionConfig
+        {
+            Provider = BuiltinProviders.NtfyId,
+            Params = new() { ["server"] = "https://example.com", ["topic"] = "demo" },
+        };
+        var condition = new RuleCondition { Provider = "builtin.regex", Params = new() { ["pattern"] = "^sample" } };
+        var rule = new ActionRule { Name = "Send a sample", AutoRunDefault = true, Actions = [action], Conditions = [condition] };
+        sample.Model.Rules.Update(rules => { rules.Clear(); rules.Add(rule); });
+        return rule;
+    }
+
+    private static string RouteValue(Sample sample, string key) => (string?)sample.Model.Rules.Rules.Single().Actions.Single().Params[key] ?? "";
+
+    [Fact]
+    public void ProviderSelectionsStoreTheDefaultsShownByTheirPickers()
+    {
+        Ui.Run(() =>
+        {
+            using var sample = new Sample(clips: false, rules: false);
+            var descriptor = new ProviderDescriptor("example.action", "Example action", "", null, ProviderKind.Action,
+                ProviderEngine.Native, [new("kind", "Kind", ParamKind.ValueKind, "email"), new("type", "Path type", ParamKind.PathType)], [],
+                new(SourceKind.Builtin));
+            sample.Model.Registry.Add(new TestAction(descriptor));
+            var rule = new ActionRule { Conditions = [new() { Provider = "builtin.regex" }], Actions = [new() { Provider = "builtin.openURL" }] };
+            sample.Model.Rules.Update(rules => { rules.Clear(); rules.Add(rule); });
+            using var settings = new SettingsPages(sample.Model, page: "Actions", rule: rule.Id);
+            using var view = new HiddenView(settings.Pages, 1010, 1200);
+            Ui.Select(settings.Pages, "Condition", "Path type");
+            Assert.Equal("file", (string?)sample.Model.Rules.Rules.Single().Conditions.Single().Params["type"]);
+            Ui.Select(settings.Pages, "Condition", "Value kind");
+            Assert.Equal("url", (string?)sample.Model.Rules.Rules.Single().Conditions.Single().Params["kind"]);
+            Ui.Select(settings.Pages, "Action", "Example action");
+            var parameters = sample.Model.Rules.Rules.Single().Actions.Single().Params;
+            Assert.Equal("email", (string?)parameters["kind"]);
+            Assert.Equal("file", (string?)parameters["type"]);
+        });
+    }
+
+    private sealed class TestAction(ProviderDescriptor descriptor) : IActionProvider
+    {
+        public ProviderDescriptor Descriptor => descriptor;
+        public Task<ActionOutcome> Run(PluginInput input, System.Text.Json.Nodes.JsonObject parameters, CancellationToken stop = default) =>
+            Task.FromResult<ActionOutcome>(new ActionOutcome.SideEffect());
+    }
+
+    private static void Type(TextBox box, string text)
+    {
+        box.Clear();
+        foreach (var key in text) box.AppendText(key.ToString());
+    }
+
+    private static void MoveFocus(UIElement from, UIElement to) =>
+        from.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, from, to)
+            { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
 
     [Fact]
     public void MarketplaceAddressEnablesAddOnlyWhenValidAndTerminalListScrolls()

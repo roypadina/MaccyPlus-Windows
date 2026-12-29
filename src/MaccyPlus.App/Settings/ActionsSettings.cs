@@ -14,7 +14,8 @@ internal sealed partial class SettingsPages
     private Guid? selectedRule;
     private PDList? ruleList;
     private Border? ruleDetail;
-    private bool writingRules;
+    private Border? appApproval;
+    private bool writingRules, refreshAfterRuleSave;
     private static readonly Func<UIElement?> EnabledDot = () => Dot(true).Named("Enabled");
     private static readonly Func<UIElement?> DisabledDot = () => Dot(false).Named("Disabled");
 
@@ -23,11 +24,13 @@ internal sealed partial class SettingsPages
         shortcuts.Clear();
         var list = new PDList("Rules", id =>
         {
+            if (selectedRule is { } previous) CommitRuleFields(previous);
             selectedRule = Guid.Parse(id);
             ShowRule(fromTop: true);
         }, "Add Rule", AddRule, "Remove Rule", id =>
         {
             var key = Guid.Parse(id);
+            if (!CommitRuleFields(key)) return;
             if (!UpdateRules(rules => rules.RemoveAll(rule => rule.Id == key))) return;
             selectedRule = null;
             UpdateRuleList();
@@ -81,6 +84,7 @@ internal sealed partial class SettingsPages
 
     private void AddRule()
     {
+        if (selectedRule is { } previous) CommitRuleFields(previous);
         var rule = new ActionRule { Conditions = [NewCondition()], Actions = [NewAction()] };
         if (!UpdateRules(rules => rules.Add(rule))) return;
         selectedRule = rule.Id;
@@ -103,8 +107,15 @@ internal sealed partial class SettingsPages
     private void ShowRule(bool fromTop = false)
     {
         if (ruleDetail is null) return;
+        if (ruleFields.Values.Any(edit => edit.IsSaving))
+        {
+            refreshAfterRuleSave = true;
+            return;
+        }
         shortcuts.Clear();
+        appApproval = null;
         var offset = !fromTop && ruleDetail.Child is PDPane old ? old.VerticalOffset : 0;
+        if (selectedRule is { } id) CommitRuleFields(id);
         var rule = model.Rules.Rules.FirstOrDefault(rule => rule.Id == selectedRule);
         var pane = rule is null ? null : RuleEditor(rule);
         ruleDetail.Child = pane ?? (UIElement)new PDEmpty("Select a rule, or add one.",
@@ -115,6 +126,8 @@ internal sealed partial class SettingsPages
 
     private PDPane RuleEditor(ActionRule rule)
     {
+        appApproval = new Border();
+        UpdateAppApproval();
         var conditions = new List<UIElement?>
         {
             Buttons(new PDSegments<MatchMode>("Match mode", [(MatchMode.All, "Match ALL conditions"), (MatchMode.Any, "Match ANY condition")],
@@ -131,16 +144,19 @@ internal sealed partial class SettingsPages
         actions.Add(Buttons(Small("Add Action", () => EditAndShow(rule.Id,
             latest => latest with { Actions = [.. latest.Actions, NewAction()] }), glyph: PDGlyph.Add)));
 
+        var name = Entry("Rule name", rule.Name, "");
+        Draft(rule.Id, rule.Id, "name", edit => EditRule(rule.Id, latest => latest with { Name = edit.Changes["name"] }))
+            .Bind("name", name);
+
         return new(
             new PDGroup("",
-                EditorField("Rule name", Entry("Rule name", rule.Name, "", value => EditRule(rule.Id, latest => latest with { Name = value })),
-                    240).Margin(16, 2, 16, 2),
+                EditorField("Rule name", name, 240).Margin(16, 2, 16, 2),
                 new PDToggle("Enabled", rule.Enabled, on => EditRule(rule.Id, latest => latest with { Enabled = on }))),
             new PDGroup("Conditions", [.. conditions]),
             new PDGroup("Actions", "The top action is the default.", null, [.. actions]),
             new PDGroup("", new PDToggle("Run automatically", rule.AutoRunDefault,
                 on => EditAndShow(rule.Id, latest => latest with { AutoRunDefault = on }),
-                "Run the default action automatically when a matching value is copied."), AllowApp(rule)),
+                "Run the default action automatically when a matching value is copied."), appApproval),
             new PDGroup("", DefaultShortcut()));
     }
 
@@ -152,16 +168,22 @@ internal sealed partial class SettingsPages
             value => EditAndShow(ruleId, rule => rule with
             {
                 Conditions = [.. rule.Conditions.Select(c => c.Id == condition.Id && c.Provider == condition.Provider
-                    ? c with { Provider = value, Params = [] } : c)],
+                    ? c with { Provider = value, Params = PickerDefaults(options, value) } : c)],
             }),
             Trash("Remove Condition", () => EditAndShow(ruleId, rule => rule with
             {
                 Conditions = [.. rule.Conditions.Where(c => c.Id != condition.Id)],
             })));
-        var fields = Fields(descriptor, condition.Params, 240, (key, value) => EditRule(ruleId, rule => rule with
+        var fields = Fields(ruleId, condition.Id, descriptor, condition.Params, 240,
+            (key, value) => EditRule(ruleId, rule =>
         {
-            Conditions = [.. rule.Conditions.Select(c => c.Id == condition.Id && c.Provider == condition.Provider
-                ? c with { Params = WithParam(c.Params, key, value) } : c)],
+            if (!rule.Conditions.Any(c => c.Id == condition.Id && c.Provider == condition.Provider))
+                throw new ActionException("This condition changed before it could be saved.");
+            return rule with
+            {
+                Conditions = [.. rule.Conditions.Select(c => c.Id == condition.Id
+                    ? c with { Params = WithParam(c.Params, key, value) } : c)],
+            };
         })).ToArray();
         return V(0, header, fields.Length == 0 ? null : InsetRows(fields, indent: 32, leadingDivider: true));
     }
@@ -172,11 +194,12 @@ internal sealed partial class SettingsPages
         var descriptor = options.FirstOrDefault(d => d.Id == action.Provider);
         var header = ProviderHeader("Action", action.Provider, descriptor, options, 200, value =>
         {
-            if (EditAction(ruleId, action, latest => latest with { Provider = value, Params = [] }))
+            if (CommitRuleFields(ruleId) &&
+                EditAction(ruleId, action, latest => latest with { Provider = value, Params = PickerDefaults(options, value) }))
             {
                 commandDrafts.Remove(action.Id);
-                ShowRule();
             }
+            ShowRule();
         }, H(6, isDefault ? new PDPill("Default", "\uE735", PDRole.News) :
                 Small("Make Default", () => EditAndShow(ruleId, rule => rule with
                 {
@@ -184,26 +207,41 @@ internal sealed partial class SettingsPages
                 })),
             Trash("Remove Action", () =>
             {
-                if (EditRule(ruleId, rule => rule with { Actions = [.. rule.Actions.Where(a => a.Id != action.Id)] }))
+                if (CommitRuleFields(ruleId) &&
+                    EditRule(ruleId, rule => rule with { Actions = [.. rule.Actions.Where(a => a.Id != action.Id)] }))
                 {
                     commandDrafts.Remove(action.Id);
                     ShowRule();
                 }
             })));
 
-        var fields = Fields(descriptor, action.Params, 300,
+        var destination = action.Provider == BuiltinProviders.NtfyId
+            ? Draft(ruleId, action.Id, "destination", edit => SaveNtfyDestination(ruleId, action, edit)) : null;
+        var fields = Fields(ruleId, action.Id, descriptor, action.Params, 300,
             (key, value) =>
             {
-                if (EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, key, value) }) &&
-                    action.Provider == BuiltinProviders.OpenInAppId && key == "bundleID" && model.ResolveApp(value) is { } target)
-                    Approve(action.Id, target); // chosen here by the user
-            }).ToList();
-        if (action.Provider == BuiltinProviders.NtfyId) fields.Add(Password(ruleId, action));
+                if (!EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, key, value) })) return false;
+                if (action.Provider == BuiltinProviders.OpenInAppId && key == "bundleID") UpdateAppApproval();
+                return true;
+            }, destination, action.Provider == BuiltinProviders.OpenInAppId ? program =>
+            {
+                if (model.ResolveApp(program) is { } target) Approve(action.Id, target);
+                UpdateAppApproval();
+            } : null).ToList();
+        if (destination is not null) fields.Add(Password(ruleId, action, destination));
         if (action.Provider == BuiltinProviders.RunCommandId) fields.Add(Command(ruleId, action).Margin(-16, 0, -16, 0));
         fields.Add(Shortcut("Shortcut", action.Shortcut,
             value => EditAction(ruleId, action, latest => latest with { Shortcut = value }), new(HotkeyPurpose.RuleAction, action.Id),
             "Runs this action on the current clip, regardless of rules.").Margin(-16, 0, -16, 0));
         return V(0, header, InsetRows(fields, indent: 32, leadingDivider: true));
+    }
+
+    private void UpdateAppApproval()
+    {
+        if (appApproval is not { } host) return;
+        var rule = model.Rules.Rules.FirstOrDefault(rule => rule.Id == selectedRule);
+        host.Child = rule is null ? null : AllowApp(rule);
+        host.Visibility = host.Child is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>A rule from a file or the command line starts no program by itself before the user has seen which one.</summary>
@@ -213,7 +251,14 @@ internal sealed partial class SettingsPages
             model.ResolveApp(Parameter(action.Params, "bundleID")) is not { } target ||
             model.Approvals.IsAppApproved(action.Id, target)) return null;
         return new("This rule may not start a program by itself yet", target,
-            Small("Allow This App", () => { if (Approve(action.Id, target)) ShowRule(); }));
+            Small("Allow This App", () =>
+            {
+                if (!CommitRuleFields(rule.Id) ||
+                    model.Rules.Rules.FirstOrDefault(item => item.Id == rule.Id)?.Actions.FirstOrDefault() is not { } live ||
+                    live.Id != action.Id || live.Provider != action.Provider ||
+                    model.ResolveApp(Parameter(live.Params, "bundleID")) != target) return;
+                if (Approve(action.Id, target)) UpdateAppApproval();
+            }));
     }
 
     private bool Approve(Guid actionId, string app) =>
@@ -256,22 +301,36 @@ internal sealed partial class SettingsPages
     private PDButton? ProviderInfo(ProviderDescriptor? descriptor) => descriptor?.LongHelp is { Length: > 0 } help
         ? PDButton.OnlyIcon(PDGlyph.Info, $"About {descriptor.Name}", () => PDWindow.Tell(owner, descriptor.Name, help)) : null;
 
-    private IEnumerable<UIElement> Fields(ProviderDescriptor? descriptor, JsonObject parameters, double width, Action<string, string?> set)
+    private IEnumerable<UIElement> Fields(Guid ruleId, Guid itemId, ProviderDescriptor? descriptor, JsonObject parameters,
+        double width, Func<string, string, bool> set, RuleFieldEdit? destination = null, Action<string>? approveChosenProgram = null)
     {
         var specs = descriptor?.Params ?? [];
-        foreach (var spec in specs)
+        IEnumerable<ParamSpec> ordered = destination is null ? specs : specs.OrderBy(spec => spec.Key is "server" or "topic" or "username" ? 0 : 1);
+        foreach (var spec in ordered)
         {
             var value = Parameter(parameters, spec.Key);
             switch (spec.Kind)
             {
                 case ParamKind.Text:
                 case ParamKind.BundleId:
-                    var field = Entry(spec.Label, value, spec.Placeholder ?? "", text => set(spec.Key, text));
+                    var edit = destination is not null && spec.Key is "server" or "topic" or "username"
+                        ? destination : Draft(ruleId, itemId, spec.Key, draft => set(spec.Key, draft.Changes[spec.Key]));
+                    var field = Entry(spec.Label, value, spec.Placeholder ?? "");
+                    edit.Bind(spec.Key, field);
                     var choose = spec.Kind == ParamKind.BundleId
-                        ? Small("Choose…", () => ChooseProgram(program => field.Text = program,
-                            allowAppId: descriptor?.Id == "builtin.openInApp"), "Choose a program").Named($"Choose {spec.Label}")
+                        ? Small("Choose…", () =>
+                        {
+                            if (!edit.Commit()) return;
+                            PickProgram(program =>
+                            {
+                                if (!set(spec.Key, program)) return;
+                                approveChosenProgram?.Invoke(program);
+                                ShowRule();
+                            }, allowAppId: approveChosenProgram is not null);
+                        }, "Choose a program").Named($"Choose {spec.Label}")
                         : null;
-                    yield return EditorField(spec.Label, field, width, choose?.Margin(8));
+                    var row = EditorField(spec.Label, field, width, choose?.Margin(8));
+                    yield return ReferenceEquals(edit, destination) && spec.Key == "server" ? edit.PlaceProblemUnder(field, row) : row;
                     break;
                 case ParamKind.ValueKind:
                     yield return ParamPicker(spec, value, Enum.GetValues<ValueKind>().Select(kind => (ValueClassifier.Key(kind), kind switch
@@ -305,50 +364,119 @@ internal sealed partial class SettingsPages
         V(2, Words(name, PDFont.BodyStrong), Words(value, PDFont.Small, PDColor.SecondaryInk)).Margin(0, 5, 0, 5);
 
     private static FrameworkElement ParamPicker(ParamSpec spec, string value, IEnumerable<(string Value, string Words)> options,
-        Action<string, string?> set, double width)
+        Func<string, string, bool> set, double width)
     {
         var items = options.ToList();
-        if (value.Length == 0) value = spec.Placeholder ?? items[0].Value;
+        if (value.Length == 0) value = PickerDefault(spec);
         if (items.All(item => item.Value != value)) items.Add((value, value));
         return EditorField(spec.Label, Choice(spec.Label, items, value, next => set(spec.Key, next)), width);
     }
 
-    private FrameworkElement Password(Guid ruleId, ActionConfig action)
+    private static string PickerDefault(ParamSpec spec) => spec.Placeholder ?? (spec.Kind == ParamKind.PathType ? "file" :
+        ValueClassifier.Key(Enum.GetValues<ValueKind>()[0]));
+
+    private static JsonObject PickerDefaults(IEnumerable<ProviderDescriptor> options, string provider)
+    {
+        var parameters = new JsonObject();
+        foreach (var spec in options.First(item => item.Id == provider).Params)
+            if (spec.Kind is ParamKind.PathType or ParamKind.ValueKind) parameters[spec.Key] = PickerDefault(spec);
+        return parameters;
+    }
+
+    internal Action<Action<string>, bool>? ProgramChoice { get; init; }
+
+    private void PickProgram(Action<string> choose, bool allowAppId)
+    {
+        if (ProgramChoice is { } pick) pick(choose, allowAppId);
+        else ChooseProgram(choose, allowAppId);
+    }
+
+    private static (string Server, string Topic, string User) Route(JsonObject parameters) =>
+        (Parameter(parameters, "server"), Parameter(parameters, "topic"), Parameter(parameters, "username"));
+
+    private ActionConfig? SavedAction(Guid ruleId, ActionConfig action) => model.Rules.Rules
+        .FirstOrDefault(rule => rule.Id == ruleId)?.Actions.FirstOrDefault(item => item.Id == action.Id && item.Provider == action.Provider);
+
+    private bool SaveNtfyDestination(Guid ruleId, ActionConfig action, RuleFieldEdit edit)
+    {
+        if (SavedAction(ruleId, action) is not { } current)
+        {
+            edit.Show("This action changed before its destination could be saved.");
+            return false;
+        }
+        var saved = Route(current.Params);
+        var server = edit.Changes.GetValueOrDefault("server", saved.Server).Trim();
+        var topic = edit.Changes.GetValueOrDefault("topic", saved.Topic);
+        var user = edit.Changes.GetValueOrDefault("username", saved.User);
+        if (edit.Changes.ContainsKey("server") && server.Length > 0 && ServerAddress(server) is null)
+        {
+            edit.Show("Enter a valid server address starting with http:// or https://.");
+            return false;
+        }
+
+        if (edit.Changes.ContainsKey("server") && server.Length == 0 && saved.Server.Trim().Length > 0 &&
+            !IsPublicServer(saved.Server) && edit.PublicDestination != (saved.Server, topic))
+        {
+            var destination = string.IsNullOrWhiteSpace(topic) ? "The topic is empty." : $"Topic: {topic.Trim()}";
+            if (Confirm("Send to ntfy.sh instead?",
+                $"This action will send to the public ntfy.sh server.\n{destination}", "Send to ntfy.sh"))
+                edit.PublicDestination = (saved.Server, topic);
+            else
+            {
+                server = saved.Server;
+                edit.Restore("server", server);
+                if (edit.Changes.Count == 0) return true;
+            }
+        }
+
+        if (edit.Changes.ContainsKey("server")) edit.Changes["server"] = server;
+        var password = edit.Changes.GetValueOrDefault("password", "");
+        if (!EditAction(ruleId, action, latest =>
+        {
+            if (Route(latest.Params) != saved) throw new ActionException("The destination changed. Review it and try again.");
+            var parameters = (JsonObject)latest.Params.DeepClone();
+            foreach (var (name, value) in edit.Changes)
+                parameters[name] = name == "password" ? model.Secrets.Protect(password, server, user) : value;
+            return latest with { Params = parameters };
+        })) return false;
+        if (password.Length > 0) edit.Changes["password"] = "";
+        return true;
+    }
+
+    private static Uri? ServerAddress(string value) =>
+        Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" &&
+        uri.IsWellFormedOriginalString() && uri.Host.Length > 0 && uri.UserInfo.Length == 0 ? uri : null;
+
+    private static bool IsPublicServer(string server)
+    {
+        server = server.Trim();
+        if (!server.Contains("://", StringComparison.Ordinal)) server = "https://" + server;
+        return ServerAddress(server) is { } uri &&
+            uri.IsDefaultPort && uri.AbsolutePath.TrimEnd('/').Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0 &&
+            uri.IdnHost.TrimEnd('.').Equals("ntfy.sh", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private FrameworkElement Password(Guid ruleId, ActionConfig action, RuleFieldEdit edit)
     {
         var password = new PasswordBox();
         PDButton remove = null!;
         remove = Trash("Remove stored password", () =>
         {
-            if (EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, "password", null) }))
+            password.Clear();
+            if (edit.Commit() && EditAction(ruleId, action, latest => latest with { Params = WithParam(latest.Params, "password", null) }))
                 SetStored(false);
         });
-        password.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key != Key.Enter) return;
-            e.Handled = true;
-            Save();
-        };
-        password.LostKeyboardFocus += (_, _) =>
-        {
-            if (!remove.IsMouseOver || Mouse.LeftButton != MouseButtonState.Pressed) Save();
-        };
         SetStored(Parameter(action.Params, "password").Length > 0);
-        return EditorField("Password", password, 300, remove.Margin(4));
-
-        void Save()
+        edit.Bind("password", password, "", value =>
         {
-            var typed = password.Password;
-            if (typed.Length == 0) return;
-            if (EditAction(ruleId, action, latest => latest with
-            {
-                Params = WithParam(latest.Params, "password",
-                    model.Secrets.Protect(typed, Parameter(latest.Params, "server"), Parameter(latest.Params, "username"))),
-            })) SetStored(true);
-        }
+            password.Password = value;
+            SetStored(Parameter(SavedAction(ruleId, action)?.Params ?? action.Params, "password").Length > 0);
+        });
+        password.PasswordChanged += (_, _) => edit.Stage("password", password.Password);
+        return EditorField("Password", password, 300, remove.Margin(4));
 
         void SetStored(bool value)
         {
-            password.Clear();
             var hint = value ? "Leave blank to keep" : "Password or token (optional)";
             PDHint.SetText(password, hint);
             password.Named("Password", hint);
@@ -478,7 +606,8 @@ internal sealed partial class SettingsPages
 
     private void EditAndShow(Guid ruleId, Func<ActionRule, ActionRule> edit)
     {
-        if (EditRule(ruleId, edit)) ShowRule();
+        if (CommitRuleFields(ruleId)) EditRule(ruleId, edit);
+        ShowRule();
     }
 
     private static PDBlock Buttons(params UIElement?[] buttons) => new(new PDFlow(6, buttons))
