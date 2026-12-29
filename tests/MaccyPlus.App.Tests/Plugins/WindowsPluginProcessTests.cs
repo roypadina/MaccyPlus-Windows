@@ -155,8 +155,18 @@ public sealed class WindowsPluginProcessTests : IDisposable
         try { PluginAppContainer.Remove(PluginAppContainer.Name(id, Source)); }
         finally
         {
-            if (Directory.Exists(installed)) Directory.Delete(installed, true);
-            if (Directory.Exists(data)) Directory.Delete(data, true);
+            Remove(installed);
+            Remove(data);
+        }
+
+        // Windows lets go of a program's file a moment after its process has ended.
+        static void Remove(string folder)
+        {
+            for (var attempt = 0; Directory.Exists(folder); attempt++)
+            {
+                try { Directory.Delete(folder, true); }
+                catch (Exception e) when (attempt < 40 && e is (IOException or UnauthorizedAccessException)) { Thread.Sleep(50); }
+            }
         }
     }
 }

@@ -317,7 +317,7 @@ public sealed class SettingsPagesTests
     }
 
     [Fact]
-    public void TurnOffReadsBackTheRecordingStateWhenSavingFails()
+    public void APauseThatCannotBeSavedHoldsUntilTheAppQuitsAndSaysSo()
     {
         Ui.Run(() =>
         {
@@ -329,9 +329,9 @@ public sealed class SettingsPagesTests
             using var settings = new SettingsPages(sample.Model, page: "Advanced");
             using var view = new HiddenView(settings.Pages, 1010, 620);
             Ui.Find<CheckBox>(settings.Pages, "Turn off").IsChecked = true;
-            Assert.False(Ui.Find<CheckBox>(settings.Pages, "Turn off").IsChecked);
-            Assert.False(sample.Model.Settings.Current.IgnoreEvents);
-            Assert.Contains(Ui.Words(settings.Pages), text => text.Contains("Settings could not be saved.", StringComparison.Ordinal));
+            Assert.True(Ui.Find<CheckBox>(settings.Pages, "Turn off").IsChecked);
+            Assert.True(sample.Model.Settings.Current.IgnoreEvents);
+            Assert.Contains(Ui.Words(settings.Pages), text => text.Contains("paused until MaccyPlus quits", StringComparison.Ordinal));
         });
     }
 
