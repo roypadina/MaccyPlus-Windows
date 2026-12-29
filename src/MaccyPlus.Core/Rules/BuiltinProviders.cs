@@ -9,6 +9,7 @@ public static partial class BuiltinProviders
     public const string GoogleSearch = "https://www.google.com/search?q={query}";
     public const string RunShortcutId = "builtin.runShortcut";
     public const string RunCommandId = "builtin.runCommand";
+    public const string OpenInAppId = "builtin.openInApp";
     public const string NtfyId = "builtin.ntfy";
 
     public static IReadOnlyList<ProviderDescriptor> Descriptors =>
@@ -35,24 +36,7 @@ public static partial class BuiltinProviders
             _ => false,
         }));
         registry.Add(new Effect(OpenUrl, (input, _) => shell.OpenUrl(CheckedUrl(AsUrl(input.Text), input.Automatic))));
-        registry.Add(new Effect(OpenInApp, (input, args) =>
-        {
-            var app = RuleJson.Text(args, "bundleID");
-            if (string.IsNullOrWhiteSpace(app)) throw new ActionException("Choose an application in Settings");
-            app = TerminalApps.ProgramName(app);
-            // An automatic action must not start a configured executable from a redirected path either.
-            if (input.Automatic && app.IndexOfAny(['\\', '/', ':', '%', '~']) >= 0)
-                app = paths.Resolve(app, true) ?? throw UnsafePath();
-            if (input.Files.Count > 0)
-            {
-                var files = input.Files.Select(file => paths.Resolve(file, input.Automatic) ?? throw UnsafePath()).ToArray();
-                foreach (var file in files) shell.OpenInApp(file, app);
-            }
-            else if (PathPolicy.Kind(input.Text) != WindowsPathKind.None)
-                shell.OpenInApp(paths.First(input) ?? throw UnsafePath(), app);
-            else
-                shell.OpenInApp(CheckedUrl(AsUrl(input.Text), input.Automatic).AbsoluteUri, app);
-        }));
+        registry.Add(new OpenInAppProvider(approvals, shell, paths));
         registry.Add(new Effect(WebSearch, (input, args) =>
         {
             if (input.Text.Length == 0) throw new ActionException("There is no text to search for");
@@ -134,6 +118,36 @@ public static partial class BuiltinProviders
         {
             stop.ThrowIfCancellationRequested();
             run(input, parameters);
+            return Task.FromResult<ActionOutcome>(new ActionOutcome.SideEffect());
+        }
+    }
+
+    internal sealed class OpenInAppProvider(CommandApprovals approvals, IShell shell, PathPolicy paths) : IActionProvider
+    {
+        public ProviderDescriptor Descriptor => OpenInApp;
+
+        public Task<ActionOutcome> Run(PluginInput input, JsonObject parameters, CancellationToken stop = default) =>
+            Run(null, input, parameters, stop);
+
+        public Task<ActionOutcome> Run(Guid? id, PluginInput input, JsonObject parameters, CancellationToken stop)
+        {
+            stop.ThrowIfCancellationRequested();
+            var app = RuleJson.Text(parameters, "bundleID");
+            if (input.Automatic && (id is null || string.IsNullOrWhiteSpace(app) || !approvals.IsAppApproved(id.Value, app)))
+                throw new ActionException("Look at this rule in Settings first");
+            if (string.IsNullOrWhiteSpace(app)) throw new ActionException("Choose an application in Settings");
+            app = TerminalApps.ProgramName(app);
+            if (input.Automatic && app.IndexOfAny(['\\', '/', ':', '%', '~']) >= 0)
+                app = paths.Resolve(app, true) ?? throw UnsafePath();
+            if (input.Files.Count > 0)
+            {
+                var files = input.Files.Select(file => paths.Resolve(file, input.Automatic) ?? throw UnsafePath()).ToArray();
+                foreach (var file in files) shell.OpenInApp(file, app);
+            }
+            else if (PathPolicy.Kind(input.Text) != WindowsPathKind.None)
+                shell.OpenInApp(paths.First(input) ?? throw UnsafePath(), app);
+            else
+                shell.OpenInApp(CheckedUrl(AsUrl(input.Text), input.Automatic).AbsoluteUri, app);
             return Task.FromResult<ActionOutcome>(new ActionOutcome.SideEffect());
         }
     }

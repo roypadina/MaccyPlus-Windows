@@ -76,6 +76,93 @@ public sealed class PluginManagerTests
     }
 
     [Fact]
+    public async Task PluginStateReloadsAfterAnExternalWriteWithoutAPoke()
+    {
+        using var root = new PluginTestFolder();
+        var registry = new ProviderRegistry();
+        var store = new MarketplaceStore(root.Path);
+        using var manager = new PluginManager(registry, store, (_, _) => false);
+        manager.Reload();
+        const string id = "com.maccyplus.example-shout";
+        const string action = "com.maccyplus.example.shout";
+        var original = registry.Actions;
+        Assert.Contains(original, provider => provider.Descriptor.Id == action);
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        manager.Changed += (_, _) => changed.TrySetResult();
+        using (store.Lock()) store.WriteSettings(new() { Disabled = [id] });
+        await changed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Null(registry.Action(action));
+        Assert.Contains(original, provider => provider.Descriptor.Id == action);
+    }
+
+    [Fact]
+    public async Task ACopyChecksPluginStateBeforeRunningARuleEvenWithoutTheWatcher()
+    {
+        using var root = new PluginTestFolder();
+        var registry = new ProviderRegistry();
+        var state = new MarketplaceStore(root.Path);
+        using var manager = new PluginManager(registry, state, (_, _) => false, watch: false);
+        const string id = "com.maccyplus.example-shout";
+        const string action = "com.maccyplus.example.shout";
+        manager.Reload();
+        registry.Add(new DeclarativeEngine.Condition(new("example.text", "Text", "", null, ProviderKind.Condition,
+            ProviderEngine.Declarative, [], [], new(SourceKind.Builtin)), JsonNode.Parse("""{"predicate":{"kind":"text"}}"""), (_, _) => false));
+        using var rules = new RuleStore(root.Path, new RuleProtector(), new RuleLog(), watch: false);
+        rules.Update(rows =>
+        {
+            rows.Clear();
+            rows.Add(new ActionRule
+            {
+                Conditions = [new() { Provider = "example.text" }],
+                Actions = [new() { Provider = action }],
+                AutoRunDefault = true,
+            });
+        });
+        var copy = new CurrentCopy(1, CopyState.Taken, Contents: [ClipContent.OfText("sample")]);
+        var writes = new List<string>();
+        var engine = new ActionEngine(rules, registry, new TestShell(), new Notices(), new RuleLog(), TimeProvider.System,
+            () => Task.FromResult(copy), (text, _, _) =>
+            {
+                writes.Add(text);
+                return Task.FromResult(true);
+            }, clips => Encoding.UTF8.GetString(clips[0].Data()!), manager.ReloadIfChanged);
+        await engine.NewCopy(copy);
+        Assert.Single(writes);
+        using (state.Lock()) state.WriteSettings(new() { Disabled = [id] });
+        await engine.NewCopy(copy with { Sequence = 2 });
+        Assert.Single(writes);
+        Assert.Null(registry.Action(action));
+    }
+
+    [Fact]
+    public async Task RefreshReportsOnlyTheFailedAddressesUntilTheNextRefresh()
+    {
+        using var root = new PluginTestFolder();
+        var store = new MarketplaceStore(root.Path, new Uri("https://official.example.com/index.json"));
+        var community = new Uri("https://community.example.com/index.json");
+        var fail = false;
+        using var resolver = new MarketplaceResolver(new MarketplaceSafetyTests.TestHttp(request =>
+            fail && request.RequestUri == community
+                ? new HttpResponseMessage(HttpStatusCode.BadGateway)
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""
+                    {"id":"example.marketplace","name":"Example","version":"1","plugins":[]}
+                    """) }));
+        using var manager = new PluginManager(new(), store, (_, _) => false, resolver: resolver);
+        await manager.AddMarketplace(community);
+        fail = true;
+        await manager.Refresh();
+        Assert.False(string.IsNullOrWhiteSpace(manager.RefreshProblems[community]));
+        Assert.False(manager.RefreshProblems.ContainsKey(store.OfficialAddress));
+        Assert.Equal(2, manager.Marketplaces.Count);
+        var failures = manager.RefreshProblems;
+        manager.Reload();
+        Assert.Same(failures, manager.RefreshProblems);
+        fail = false;
+        await manager.Refresh();
+        Assert.Empty(manager.RefreshProblems);
+    }
+
+    [Fact]
     public void AFailedCommitRollsBackTheDirectorySwap()
     {
         using var root = new PluginTestFolder();

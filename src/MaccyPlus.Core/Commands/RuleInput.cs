@@ -106,7 +106,7 @@ internal static class RuleInput
 
     private static void CheckParameters(JsonNode? value)
     {
-        if (value is not JsonObject) throw Invalid("Provider 'params' must be a JSON object on Windows.");
+        if (value is not (null or JsonObject)) throw Invalid("Provider 'params' must be a JSON object on Windows.");
     }
 
     private static void Expect(JsonNode? value, JsonValueKind expected, string type)

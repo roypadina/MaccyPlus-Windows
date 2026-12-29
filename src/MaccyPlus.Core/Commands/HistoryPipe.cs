@@ -115,7 +115,7 @@ public sealed class HistoryServer(string name, Func<JsonObject, CancellationToke
     }
 }
 
-public sealed class HistoryClient(string name)
+public sealed class HistoryClient(string name, Func<bool>? isAppRunning = null)
 {
     private readonly string name = HistoryPipe.ValidateName(name);
 
@@ -139,9 +139,22 @@ public sealed class HistoryClient(string name)
         catch (EndOfStreamException) { return null; }
     }
 
-    public async Task Poke(CancellationToken stop = default)
+    /// <summary>True for an acknowledgement, false for a failed reload, or null when the app is closed.</summary>
+    public async Task<bool?> Poke(CancellationToken stop = default)
     {
-        await Send(new JsonObject { ["reload"] = true }, stop);
+        if (!IsAvailable() && isAppRunning?.Invoke() != true) return null;
+        var request = new JsonObject { ["reload"] = true };
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                if (await Send(request, stop) is { } reply && reply.ContainsKey("result") && reply["error"] is null)
+                    return true;
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException) { }
+            if (attempt == 0) await Task.Delay(TimeSpan.FromMilliseconds(150), stop);
+        }
+        return false;
     }
 }
 

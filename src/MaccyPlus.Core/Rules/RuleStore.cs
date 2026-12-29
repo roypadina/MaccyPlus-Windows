@@ -4,46 +4,76 @@ using System.Text.Json.Nodes;
 
 namespace MaccyPlus.Core;
 
-public sealed class RuleStore
+public sealed class RuleStore : IDisposable
 {
     private readonly string path;
     private readonly ISecrets secrets;
     private readonly ILog log;
     private readonly object gate = new();
+    private readonly FileChangeWatcher? watcher;
     private JsonArray rows = [];
+    private RuleSnapshot current = new([], null);
+    private FileStamp stamp;
+    private bool retry, disposed;
 
-    public RuleStore(string folder, IProtector protector, ILog log)
+    internal sealed record RuleSnapshot(IReadOnlyList<ActionRule> Rules, string? Problem);
+
+    public RuleStore(string folder, IProtector protector, ILog log, bool watch = true)
     {
         path = Path.Combine(folder, "rules.json");
         secrets = new Secrets(protector);
         this.log = log;
         Reload();
+        if (watch)
+        {
+            try
+            {
+                watcher = new(path, Reload);
+                Reload(onlyIfChanged: true);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                log.Error("Rule file changes could not be watched.");
+            }
+        }
     }
 
+    /// <summary>May be raised on any thread.</summary>
     public event Action? Changed;
-    public string? Problem { get; private set; }
-    public IReadOnlyList<ActionRule> Rules { get { lock (gate) return RuleJson.Decode(rows); } }
+    public string? Problem { get { lock (gate) return current.Problem; } }
+    /// <summary>A cached snapshot. Treat rule parameters in this snapshot as read-only.</summary>
+    public IReadOnlyList<ActionRule> Rules { get { lock (gate) return current.Rules; } }
 
-    public void Reload()
+    public void Reload() => Reload(onlyIfChanged: false);
+
+    internal RuleSnapshot ReadForRun()
+    {
+        Reload(onlyIfChanged: true);
+        lock (gate) return current;
+    }
+
+    internal Task<ActionOutcome>? StartIfCurrent(RuleSnapshot expected, Func<Task<ActionOutcome>> run)
+    {
+        Reload(onlyIfChanged: true);
+        lock (gate) return ReferenceEquals(current, expected) && !disposed ? run() : null;
+    }
+
+    private void Reload(bool onlyIfChanged)
     {
         bool changed;
         lock (gate)
         {
-            var before = Problem;
-            JsonArray next;
+            if (disposed) return;
             try
             {
-                using var fileLock = OpenLock();
-                next = Read();
+                if (onlyIfChanged && !retry && stamp == FileStamp.Read(path)) return;
+                using var locked = OpenLock();
+                changed = ReadLatest();
             }
             catch (Exception e) when (StorageProblem(e))
             {
-                next = [];
-                Problem = e is DamagedRules ? e.Message : "Rules could not be read";
-                log.Error("Rules could not be loaded.");
+                changed = ReadFailed(e);
             }
-            changed = before != Problem || !JsonNode.DeepEquals(rows, next);
-            rows = next;
         }
         if (changed) Changed?.Invoke();
     }
@@ -60,32 +90,59 @@ public sealed class RuleStore
     {
         lock (gate)
         {
-            if (Problem is { } problem) throw new ActionException(problem);
+            if (current.Problem is { } problem) throw new ActionException(problem);
             return (JsonArray)rows.DeepClone();
         }
     }
 
     internal JsonArray UpdateJson(Func<JsonArray, JsonArray> edit)
     {
-        JsonArray next;
-        lock (gate)
+        var changed = false;
+        try
         {
-            using var fileLock = OpenLock();
-            JsonArray latest;
-            try { latest = Read(); }
-            catch (Exception e) when (StorageProblem(e))
+            lock (gate)
             {
-                rows = [];
-                Problem = e is DamagedRules ? e.Message : "Rules could not be read";
-                throw new ActionException(Problem);
+                ObjectDisposedException.ThrowIf(disposed, this);
+                using var locked = OpenLock();
+                try { changed = ReadLatest(); }
+                catch (Exception e) when (StorageProblem(e))
+                {
+                    changed = ReadFailed(e);
+                    throw new ActionException(current.Problem!);
+                }
+                var next = RuleJson.Normalize(edit((JsonArray)rows.DeepClone()));
+                ProtectSecrets(next);
+                Save(next);
+                changed |= SetRows(next, null);
+                return (JsonArray)next.DeepClone();
             }
-            next = RuleJson.Normalize(edit(latest));
-            ProtectSecrets(next);
-            Save(next);
-            rows = next;
         }
-        Changed?.Invoke();
-        return (JsonArray)next.DeepClone();
+        finally { if (changed) Changed?.Invoke(); }
+    }
+
+    private bool ReadLatest()
+    {
+        stamp = FileStamp.Read(path);
+        var loaded = Read();
+        retry = false;
+        return SetRows(loaded, null);
+    }
+
+    private bool ReadFailed(Exception error)
+    {
+        retry = error is IOException or UnauthorizedAccessException;
+        var changed = SetRows([], error is DamagedRules or ActionException ? error.Message : "Rules could not be read");
+        if (changed) log.Error("Rules could not be loaded.");
+        return changed;
+    }
+
+    private bool SetRows(JsonArray next, string? problem)
+    {
+        var changed = !JsonNode.DeepEquals(rows, next);
+        if (!changed && current.Problem == problem) return false;
+        if (changed) rows = next;
+        current = new(changed ? RuleJson.Decode(next) : current.Rules, problem);
+        return true;
     }
 
     private FileStream OpenLock()
@@ -103,7 +160,6 @@ public sealed class RuleStore
             if (File.Exists(path + ".invalid")) throw new DamagedRules();
             var presets = new JsonArray(Presets().Select(rule => RuleJson.Encode(rule)).ToArray<JsonNode?>());
             Save(presets);
-            Problem = null;
             return presets;
         }
 
@@ -114,16 +170,16 @@ public sealed class RuleStore
             raw = JsonNode.Parse(text) as JsonArray ?? throw new JsonException();
             result = RuleJson.Normalize((JsonArray)raw.DeepClone());
         }
-        catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException or ArgumentException)
+        catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException or ArgumentException or ActionException)
         {
             var quarantine = path + ".invalid";
             for (var i = 1; File.Exists(quarantine); i++) quarantine = path + ".invalid." + i;
             File.Move(path, quarantine);
+            stamp = default;
             throw new DamagedRules();
         }
         ProtectSecrets(result);
         if (!JsonNode.DeepEquals(result, raw)) Save(result);
-        Problem = null;
         return result;
     }
 
@@ -132,16 +188,28 @@ public sealed class RuleStore
         foreach (var rule in rules.OfType<JsonObject>())
         foreach (var action in rule["actions"]!.AsArray().OfType<JsonObject>())
         {
-            if (RuleJson.Text(action, "provider") != "builtin.ntfy") continue;
+            if (RuleJson.Text(action, "provider") != BuiltinProviders.NtfyId) continue;
             var parameters = action["params"]!.AsObject();
+            var server = NtfyProvider.RoutingText(parameters, "server");
+            var username = NtfyProvider.RoutingText(parameters, "username");
             if (!parameters.ContainsKey("password") || parameters["password"] is null) continue;
             var value = RuleJson.Text(parameters, "password") ?? throw new ActionException("The ntfy password must be text");
             if (value.Length > 0 && !Secrets.IsReference(value))
-                parameters["password"] = secrets.Protect(value, RuleJson.Text(parameters, "server"), RuleJson.Text(parameters, "username"));
+                parameters["password"] = secrets.Protect(value, server, username);
         }
     }
 
-    private void Save(JsonArray value) => RuleFiles.Write(path, JsonSerializer.SerializeToUtf8Bytes(value, RuleJson.Options));
+    private void Save(JsonArray value)
+    {
+        RuleFiles.Write(path, JsonSerializer.SerializeToUtf8Bytes(value, RuleJson.Options));
+        stamp = FileStamp.Read(path);
+    }
+
+    public void Dispose()
+    {
+        lock (gate) disposed = true;
+        watcher?.Dispose();
+    }
 
     private static bool StorageProblem(Exception e) =>
         e is IOException or UnauthorizedAccessException or CryptographicException or ActionException or DamagedRules;

@@ -28,6 +28,7 @@ public sealed class MarketplaceStore
 
     public Uri OfficialAddress { get; }
     public string InstalledDirectory { get; }
+    internal string StatePath => Path.Combine(data, StateFile);
 
     internal ProviderSource InstalledSource(Uri? address)
     {
@@ -56,7 +57,7 @@ public sealed class MarketplaceStore
     {
         try
         {
-            var bytes = PluginFiles.Read(Path.Combine(data, StateFile), 512 * 1024);
+            var bytes = PluginFiles.Read(StatePath, 512 * 1024);
             var state = JsonSerializer.Deserialize<PluginSettings>(bytes, PluginManifest.Json);
             if (state is null || state.Marketplaces is null || state.LocalFolders is null || state.Disabled is null
                 || state.Grants is null || state.Marketplaces.Any(item => !TryAddress(item, out _))
@@ -84,7 +85,7 @@ public sealed class MarketplaceStore
         try
         {
             WriteNew(temp, bytes);
-            File.Move(temp, Path.Combine(data, StateFile), overwrite: true);
+            File.Move(temp, StatePath, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

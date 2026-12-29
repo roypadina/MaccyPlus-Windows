@@ -21,7 +21,7 @@ public sealed class ActionEngineTests : IDisposable
     {
         registry.Add(new Condition());
         registry.Add(new Provider(input => { sent++; return send?.Invoke(input) ?? Task.FromResult<ActionOutcome>(new ActionOutcome.SideEffect()); }));
-        store = new(folder, new RuleProtector(), new RuleLog());
+        store = new(folder, new RuleProtector(), new RuleLog(), watch: false);
         store.Update(rules =>
         {
             rules.Clear();
@@ -127,8 +127,8 @@ public sealed class ActionEngineTests : IDisposable
         store.Update(rules =>
         {
             var rule = rules[0];
-            rules.Insert(0, rule with { Id = Guid.NewGuid(), Conditions = [] });
-            rules.Add(rule with { Id = Guid.NewGuid() });
+            rules.Insert(0, rule with { Id = Guid.NewGuid(), Conditions = [], Actions = [new() { Provider = "builtin.ntfy" }] });
+            rules.Add(rule with { Id = Guid.NewGuid(), Actions = [new() { Provider = "builtin.ntfy" }] });
         });
         current = Copy(1, "one");
         await engine.NewCopy(current);
@@ -138,7 +138,47 @@ public sealed class ActionEngineTests : IDisposable
         Assert.Single(await engine.Resolve(clip));
     }
 
-    private ActionEngine Engine() => new(store, registry, new TestShell(), notices, new RuleLog(), clock,
+    [Fact]
+    public async Task RemovingARuleWhileItsConditionWaitsPreventsTheAutomaticSend()
+    {
+        var condition = new PendingCondition();
+        registry.Add(condition);
+        store.Update(rules => rules[0] = rules[0] with { Conditions = [new() { Provider = "test.pending" }] });
+        var run = Engine().NewCopy(Copy(1, "example"));
+        await condition.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        store.Update(rules => rules.Clear());
+        condition.Result.SetResult(true);
+        await run;
+        Assert.Equal(0, sent);
+    }
+
+    [Fact]
+    public async Task ActionChecksTheTimestampEvenWithNoWatcherOrPoke()
+    {
+        using var before = new RuleStore(folder, new RuleProtector(), new RuleLog(), watch: false);
+        var engine = Engine(before);
+        store.Update(rules => rules.Clear());
+        File.SetLastWriteTimeUtc(Path.Combine(folder, "rules.json"), new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        await engine.NewCopy(Copy(1, "sample"));
+        Assert.Equal(0, sent);
+        Assert.Empty(before.Rules);
+    }
+
+    private sealed class PendingCondition : IConditionProvider
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<bool> Result { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ProviderDescriptor Descriptor { get; } = new("test.pending", "Pending", "", null, ProviderKind.Condition,
+            ProviderEngine.Native, [], [], new(SourceKind.Builtin));
+
+        public ValueTask<bool> Evaluate(PluginInput input, JsonObject parameters, CancellationToken stop = default)
+        {
+            Started.SetResult();
+            return new(Result.Task);
+        }
+    }
+
+    private ActionEngine Engine(RuleStore? rules = null) => new(rules ?? store, registry, new TestShell(), notices, new RuleLog(), clock,
         () => Task.FromResult(current), (text, keepLocal, seq) =>
         {
             writes.Add((text, keepLocal, seq));

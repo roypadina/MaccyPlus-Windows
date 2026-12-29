@@ -7,7 +7,7 @@ namespace MaccyPlus.Core;
 public sealed class ActionEngine(
     RuleStore store, ProviderRegistry registry, IShell shell, INotices notices, ILog log, TimeProvider time,
     Func<Task<CurrentCopy>> takeIn, Func<string, bool, uint, Task<bool>> putText,
-    Func<IReadOnlyList<ClipContent>, string> plainText)
+    Func<IReadOnlyList<ClipContent>, string> plainText, Action? refreshPlugins = null)
 {
     public sealed record ResolvedAction(ActionConfig Config, ProviderDescriptor Descriptor);
 
@@ -35,14 +35,18 @@ public sealed class ActionEngine(
 
     public async Task<IReadOnlyList<ActionRule>> Matching(Clip clip, CancellationToken stop = default)
     {
-        try { return await Matching(Input(clip), stop); }
+        try
+        {
+            refreshPlugins?.Invoke();
+            return await Matching(Input(clip), store.ReadForRun().Rules, stop);
+        }
         catch (Exception e) { log.Error($"Could not evaluate rules ({e.GetType().Name})."); return []; }
     }
 
-    private async Task<IReadOnlyList<ActionRule>> Matching(PluginInput input, CancellationToken stop)
+    private async Task<IReadOnlyList<ActionRule>> Matching(PluginInput input, IReadOnlyList<ActionRule> rules, CancellationToken stop)
     {
         var matches = new List<ActionRule>();
-        foreach (var rule in store.Rules)
+        foreach (var rule in rules)
         {
             if (!rule.Enabled || rule.Conditions.Count == 0) continue;
             var wantsAll = rule.MatchMode == MatchMode.All;
@@ -117,11 +121,15 @@ public sealed class ActionEngine(
             var current = await takeIn();
             if (TryClip(current) is not { } clip) return;
             var input = Input(clip);
+            refreshPlugins?.Invoke();
+            var snapshot = store.ReadForRun();
+            if (snapshot.Problem is { } problem) throw new ActionException(problem);
+            var providers = registry.Revision;
             var action = actionId is { } id
-                ? store.Rules.SelectMany(rule => rule.Actions).FirstOrDefault(config => config.Id == id)
-                : (await Matching(input, stop)).FirstOrDefault()?.Actions.FirstOrDefault();
+                ? snapshot.Rules.SelectMany(rule => rule.Actions).FirstOrDefault(config => config.Id == id)
+                : (await Matching(input, snapshot.Rules, stop)).FirstOrDefault()?.Actions.FirstOrDefault();
             if (action is null) throw new ActionException("No action is available for the last copy");
-            await Execute(action, input, current.Sequence, current.KeepLocal, stop);
+            await Execute(action, input, current.Sequence, current.KeepLocal, stop, snapshot, providers);
         }
         catch (Exception e) { Fail(e); }
     }
@@ -144,13 +152,16 @@ public sealed class ActionEngine(
                 Observe(received);
             if (copy.KeepLocal) return;
 
-            var matched = await Matching(input, stop);
+            refreshPlugins?.Invoke();
+            var snapshot = store.ReadForRun();
+            var providers = registry.Revision;
+            var matched = await Matching(input, snapshot.Rules, stop);
             var action = matched.Where(rule => rule.AutoRunDefault).Select(rule => rule.Actions.FirstOrDefault())
                 .FirstOrDefault(config => config is not null);
             if (action is null) return;
             if (action.Provider == BuiltinProviders.NtfyId &&
                 (fromNtfy || copy.Contents.Any(content => content.Format == ClipFormat.Files))) return;
-            await Execute(action, input, copy.Sequence, copy.KeepLocal, stop);
+            await Execute(action, input, copy.Sequence, copy.KeepLocal, stop, snapshot, providers);
         }
         catch (Exception e) { Fail(e); }
     }
@@ -175,7 +186,8 @@ public sealed class ActionEngine(
         Id = copy.ClipId ?? Guid.NewGuid(), Contents = copy.Contents ?? [], SourceApp = copy.SourceApp, KeepLocal = copy.KeepLocal,
     };
 
-    private async Task<bool> Execute(ActionConfig config, PluginInput input, uint sequence, bool keepLocal, CancellationToken stop)
+    private async Task<bool> Execute(ActionConfig config, PluginInput input, uint sequence, bool keepLocal, CancellationToken stop,
+        RuleStore.RuleSnapshot? expected = null, object? expectedProviders = null)
     {
         IActionProvider? provider = null;
         string? sendKey = null;
@@ -183,16 +195,28 @@ public sealed class ActionEngine(
         try
         {
             stop.ThrowIfCancellationRequested();
-            if (store.Problem is { } problem) throw new ActionException(problem);
-            provider = registry.Action(config.Provider) ?? throw new ActionException("This rule action is unavailable");
             if (config.Provider == BuiltinProviders.NtfyId && input.Files.Count == 0 && EchoKey(input) is { } key)
             {
                 if (!Begin(key, input.Automatic)) return false;
                 sendKey = key;
             }
-            var result = provider is BuiltinProviders.RunCommandProvider command
-                ? await command.Run(config.Id, input, config.Params, shell, stop)
-                : await provider.Run(input, config.Params, stop);
+            refreshPlugins?.Invoke();
+            Task<ActionOutcome> Start()
+            {
+                if (!registry.TryGetAction(config.Provider, expectedProviders, out provider))
+                    return Task.FromResult<ActionOutcome>(new ActionOutcome.Nothing());
+                return provider switch
+                {
+                    BuiltinProviders.RunCommandProvider command => command.Run(config.Id, input, config.Params, shell, stop),
+                    BuiltinProviders.OpenInAppProvider app => app.Run(config.Id, input, config.Params, stop),
+                    null => throw new ActionException("This rule action is unavailable"),
+                    _ => provider.Run(input, config.Params, stop),
+                };
+            }
+            if (expected is null && store.ReadForRun().Problem is { } problem) throw new ActionException(problem);
+            var running = expected is null ? Start() : store.StartIfCurrent(expected, Start);
+            if (running is null) return false;
+            var result = await running;
             if (result is ActionOutcome.Nothing) return false;
             if (result is ActionOutcome.Replace replace && !await putText(replace.Text, keepLocal, sequence)) return false;
             sent = true;

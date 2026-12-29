@@ -28,9 +28,9 @@ public sealed class NtfyProvider(HttpClient http, ISecrets secrets, INotices not
             string Param(string key) => RuleJson.Text(parameters, key)?.Trim() ?? "";
             var topic = Param("topic");
             if (topic.Length == 0) throw new ActionException("Enter a topic in Settings");
-            var serverSetting = Param("server");
+            var serverSetting = RoutingText(parameters, "server");
             var server = Secrets.ServerUri(serverSetting) ?? throw new ActionException("Enter a valid server address in Settings");
-            var username = Param("username");
+            var username = RoutingText(parameters, "username");
             var secret = secrets.Resolve(RuleJson.Text(parameters, "password"), serverSetting, username);
             if (secret is SecretResolution.Unavailable) throw new ActionException("Enter the password again in Settings");
             var password = secret is SecretResolution.Known known ? known.Secret : "";
@@ -107,6 +107,10 @@ public sealed class NtfyProvider(HttpClient http, ISecrets secrets, INotices not
         notices.Show("Sent to ntfy");
         return new ActionOutcome.SideEffect();
     }
+
+    internal static string RoutingText(JsonObject parameters, string key) =>
+        !parameters.ContainsKey(key) ? "" : RuleJson.Text(parameters, key)?.Trim()
+            ?? throw new ActionException($"The ntfy {key} must be text.");
 
     private static string QueryValue(string value) => BuiltinProviders.Encode(value, ":@/?!$'()*,;");
 

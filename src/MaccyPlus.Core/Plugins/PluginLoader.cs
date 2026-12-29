@@ -97,12 +97,8 @@ internal sealed class PluginLoader(Version appVersion, PluginLaunch launch, Time
                     new(registration.Condition, registration.Action);
         }
 
-        registry.RemovePlugins();
-        foreach (var registration in providers.Values)
-        {
-            if (registration.Condition is not null) registry.Add(registration.Condition);
-            else registry.Add(registration.Action!);
-        }
+        registry.ReplacePlugins(providers.Values.Select(item => item.Condition).OfType<IConditionProvider>(),
+            providers.Values.Select(item => item.Action).OfType<IActionProvider>());
         return new(packages.ToArray(), sessions.ToArray());
     }
 
