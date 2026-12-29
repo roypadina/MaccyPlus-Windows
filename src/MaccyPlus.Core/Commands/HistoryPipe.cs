@@ -81,6 +81,10 @@ public sealed class HistoryServer(string name, Func<JsonObject, CancellationToke
                 {
                     await HistoryPipe.Write(pipe, new JsonObject { ["error"] = "History response exceeds 32 MB" }, deadline.Token);
                 }
+                // Disconnecting a Windows pipe can discard bytes the client has yet to read.
+                // The client closes its end after reading the reply.
+                if (OperatingSystem.IsWindows() && await pipe.ReadAsync(new byte[1], deadline.Token) != 0)
+                    throw new InvalidDataException("Unexpected data after the history response");
             }
             catch (OperationCanceledException) { }
             catch (Exception e) when (e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
@@ -95,7 +99,7 @@ public sealed class HistoryServer(string name, Func<JsonObject, CancellationToke
     {
         try
         {
-            if (RuleJson.Text(request, "cmd") == "poke")
+            if (request["reload"] is JsonValue flag && flag.TryGetValue<bool>(out var reloadRequested) && reloadRequested)
             {
                 await reload(stop).WaitAsync(stop);
                 return new() { ["result"] = null };
@@ -115,8 +119,12 @@ public sealed class HistoryClient(string name)
 {
     private readonly string name = HistoryPipe.ValidateName(name);
 
+    internal bool IsAvailable() => !OperatingSystem.IsWindows() || WindowsLocalPipe.Exists(name);
+
     public async Task<JsonObject?> Send(JsonObject request, CancellationToken stop = default)
     {
+        stop.ThrowIfCancellationRequested();
+        if (!IsAvailable()) return null;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(HistoryPipe.Timeout);
         using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, HistoryPipe.Options, TokenImpersonationLevel.Identification);
@@ -133,13 +141,20 @@ public sealed class HistoryClient(string name)
 
     public async Task Poke(CancellationToken stop = default)
     {
-        await Send(new JsonObject { ["cmd"] = "poke" }, stop);
+        await Send(new JsonObject { ["reload"] = true }, stop);
     }
 }
 
 [SupportedOSPlatform("windows")]
 internal static class WindowsLocalPipe
 {
+    public static bool Exists(string name)
+    {
+        const int fileNotFound = 2;
+        // A busy instance can still serve this request once the current client disconnects.
+        return WaitNamedPipe(@"\\.\pipe\" + name, 1) || Marshal.GetLastWin32Error() != fileNotFound;
+    }
+
     public static NamedPipeServerStream Create(string name)
     {
         using var identity = WindowsIdentity.GetCurrent();
@@ -181,4 +196,8 @@ internal static class WindowsLocalPipe
     [DllImport("kernel32.dll", EntryPoint = "CreateNamedPipeW", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern SafePipeHandle CreateNamedPipe(string name, uint openMode, uint pipeMode, uint maxInstances,
         uint outSize, uint inSize, uint timeout, ref SecurityAttributes attributes);
+
+    [DllImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WaitNamedPipe(string name, uint timeout);
 }

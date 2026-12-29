@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace MaccyPlus.Core;
@@ -19,7 +20,7 @@ public interface IHistoryCommands
 public sealed class HistoryEndpoint(IHistoryCommands history)
 {
     public const string Usage = """
-        Usage: maccyplus-cli history <command>
+        Usage: MaccyPlus history <command>
           list [--limit N] [--label L] [--search Q] [--pinned] [--full]
           get <id>
           add [--text T | stdin] [--label L] [--note N] [--pin] [--copy]
@@ -30,7 +31,7 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
     public async Task<JsonNode?> Handle(JsonObject request, CancellationToken stop = default)
     {
         stop.ThrowIfCancellationRequested();
-        var cmd = RuleJson.Text(request, "cmd");
+        var cmd = RuleJson.Text(request, "cmd") ?? "";
         var full = Flag(request, "full");
         switch (cmd)
         {
@@ -38,14 +39,14 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
                 var all = history.All;
                 var filter = RuleJson.Text(request, "label");
                 var query = RuleJson.Text(request, "search");
-                var limit = int.TryParse(RuleJson.Text(request, "limit"), NumberStyles.Integer, CultureInfo.InvariantCulture,
-                    out var n) ? Math.Max(n, 0) : 20;
+                var limit = CommandLine.TryInteger(RuleJson.Text(request, "limit"), out var n)
+                    ? (int)Math.Clamp(n, 0, int.MaxValue) : 20;
                 var pinned = Flag(request, "pinned");
                 var rows = all.Select((clip, index) => (clip, index))
                     .Where(row => !pinned || row.clip.IsPinned)
                     .Where(row => filter is null || Contains(row.clip.Label, filter))
                     .Where(row => query is null || Contains(row.clip.Label, query) ||
-                        Contains(row.clip.Note, query) || Contains(history.Text(row.clip), query))
+                        Contains(row.clip.Note, query) || Contains(Text(row.clip), query))
                     .Take(limit);
                 return new JsonArray(rows.Select(row => Encode(row.clip, row.index, full)).ToArray<JsonNode?>());
 
@@ -66,9 +67,10 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
             case "delete":
                 var id = RuleJson.Text(request, "id");
                 if (id is null) throw new ActionException("Missing <id>.\n" + Usage);
-                if (!Guid.TryParse(id, out var guid)) throw new ActionException("Invalid history item id.");
+                if (!Guid.TryParseExact(id, "D", out var guid) || id != FormatId(guid))
+                    throw new ActionException($"No history item with id {id}.");
                 var index = Index(guid);
-                if (index < 0) throw new ActionException($"No history item with id {guid:D}.");
+                if (index < 0) throw new ActionException($"No history item with id {id}.");
                 var item = history.All[index];
                 switch (cmd)
                 {
@@ -88,7 +90,7 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
                 }
                 return EncodeCurrent(item, full || cmd == "get");
 
-            default: throw new ActionException("Unknown history command.\n" + Usage);
+            default: throw new ActionException($"Unknown history command: {cmd}.\n" + Usage);
         }
     }
 
@@ -107,19 +109,14 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
 
     private JsonObject Encode(Clip clip, int index, bool full)
     {
-        var text = history.Text(clip);
-        if (!full && text.Length > 500)
-        {
-            var graphemes = StringInfo.ParseCombiningCharacters(text);
-            if (graphemes.Length > 500) text = text[..graphemes[500]];
-        }
+        var text = Text(clip);
         return new()
         {
-            ["id"] = clip.Id.ToString("D").ToUpperInvariant(),
+            ["id"] = FormatId(clip.Id),
             ["index"] = index,
             ["kind"] = clip.Content(ClipFormat.Image) is not null ? "image" : clip.Content(ClipFormat.Files) is not null ? "file" : "text",
             ["title"] = clip.Title,
-            ["text"] = text,
+            ["text"] = full ? text : ClipText.Shorten(text, 500),
             ["label"] = clip.Label,
             ["note"] = clip.Note,
             ["pin"] = clip.Pin,
@@ -130,8 +127,19 @@ public sealed class HistoryEndpoint(IHistoryCommands history)
         };
     }
 
+    private string Text(Clip clip)
+    {
+        // The clipboard preview has a size limit. History get returns the whole plain-text value.
+        if (clip.Content(ClipFormat.Files) is null)
+            foreach (var content in clip.Contents.Where(content => content.Format == ClipFormat.Text))
+                if (content.Data() is { Length: > 0 } bytes) return Encoding.UTF8.GetString(bytes);
+        return history.Text(clip);
+    }
+
+    private static string FormatId(Guid id) => id.ToString("D").ToUpperInvariant();
     private static bool Flag(JsonObject data, string key) => data[key] is JsonValue flag && flag.TryGetValue<bool>(out var yes) && yes;
-    private static bool Contains(string? text, string needle) => text?.Contains(needle, StringComparison.CurrentCultureIgnoreCase) == true;
+    private static bool Contains(string? text, string needle) =>
+        needle.Length > 0 && text?.Contains(needle, StringComparison.CurrentCultureIgnoreCase) == true;
     private static string? NonEmpty(JsonObject data, string key) => RuleJson.Text(data, key)?.Trim() is { Length: > 0 } text ? text : null;
     private static string? Label(JsonObject data)
     {

@@ -11,7 +11,7 @@ public sealed class CommandLineTests : IDisposable
     public void RuleCommandsKeepMacShapeAndProtectSecretsBeforeWriting()
     {
         var add = Run("""
-            {"name":"Send sample","conditions":[{"provider":"builtin.kind","params":{"kind":"text"}}],
+            {"name":"Send sample","conditions":[{"id":"468BFC90-5A7E-4270-9523-CD6E579D39F0","provider":"builtin.kind","params":{"kind":"text"}}],
             "actions":[{"provider":"builtin.ntfy","params":{"topic":"sample","password":"fake-token"}}]}
             """, "rules", "add");
         Assert.Equal(0, add.Code);
@@ -37,7 +37,7 @@ public sealed class CommandLineTests : IDisposable
     public void ImportAndExportPreserveUnknownFieldsAndRejectInvalidConfigBeforeWrite()
     {
         var imported = Run("""
-            [{"anotherField":true,"actions":[{"provider":"example.future","extra":42}]}]
+            [{"anotherField":true,"actions":[{"provider":"builtin.openURL","extra":42}]}]
             """, "rules", "import");
         Assert.Equal(0, imported.Code);
         var snapshot = Run("", "rules", "export").Output;
