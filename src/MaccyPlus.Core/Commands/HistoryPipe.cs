@@ -1,0 +1,184 @@
+using System.Buffers.Binary;
+using System.ComponentModel;
+using System.Globalization;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Win32.SafeHandles;
+
+namespace MaccyPlus.Core;
+
+public static class HistoryPipe
+{
+    public const int MaxBytes = 32 * 1024 * 1024;
+    public static TimeSpan Timeout { get; } = TimeSpan.FromSeconds(5);
+    internal const PipeOptions Options = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+
+    public static string Name(string sid, int session)
+    {
+        if (sid.Length is 0 or > 160 || !sid.All(c => char.IsAsciiLetterOrDigit(c) || c == '-') || session < 0)
+            throw new ArgumentException("Invalid history pipe identity");
+        return $"MaccyPlus-history-{sid}-{session.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    internal static string ValidateName(string name)
+    {
+        if (string.IsNullOrEmpty(name) || (OperatingSystem.IsWindows() || !Path.IsPathRooted(name)) &&
+            !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            throw new ArgumentException("Invalid history pipe name");
+        return name;
+    }
+
+    internal static async Task<JsonObject> Read(Stream pipe, CancellationToken stop)
+    {
+        var header = new byte[sizeof(int)];
+        await pipe.ReadExactlyAsync(header, stop);
+        var length = BinaryPrimitives.ReadInt32LittleEndian(header);
+        if (length is <= 0 or > MaxBytes) throw new InvalidDataException("Invalid history message length");
+        var data = new byte[length];
+        await pipe.ReadExactlyAsync(data, stop);
+        return JsonNode.Parse(data) as JsonObject ?? throw new InvalidDataException("Invalid history message");
+    }
+
+    internal static async Task Write(Stream pipe, JsonObject value, CancellationToken stop)
+    {
+        var data = JsonSerializer.SerializeToUtf8Bytes(value);
+        if (data.Length > MaxBytes) throw new InvalidDataException("History message exceeds 32 MB");
+        var header = new byte[sizeof(int)];
+        BinaryPrimitives.WriteInt32LittleEndian(header, data.Length);
+        await pipe.WriteAsync(header, stop);
+        await pipe.WriteAsync(data, stop);
+        await pipe.FlushAsync(stop);
+    }
+}
+
+public sealed class HistoryServer(string name, Func<JsonObject, CancellationToken, Task<JsonNode?>> handle,
+    Func<CancellationToken, Task> reload, ILog? log = null)
+{
+    private readonly string name = HistoryPipe.ValidateName(name);
+
+    public async Task Run(CancellationToken stop)
+    {
+        using var pipe = OperatingSystem.IsWindows() ? WindowsLocalPipe.Create(name) :
+            new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, HistoryPipe.Options);
+        while (!stop.IsCancellationRequested)
+        {
+            var accepted = false;
+            try
+            {
+                await pipe.WaitForConnectionAsync(stop);
+                accepted = true;
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                deadline.CancelAfter(HistoryPipe.Timeout);
+                var request = await HistoryPipe.Read(pipe, deadline.Token);
+                var reply = await Respond(request, deadline.Token);
+                try { await HistoryPipe.Write(pipe, reply, deadline.Token); }
+                catch (InvalidDataException)
+                {
+                    await HistoryPipe.Write(pipe, new JsonObject { ["error"] = "History response exceeds 32 MB" }, deadline.Token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception e) when (e is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+            {
+                log?.Error($"Could not handle a history connection ({e.GetType().Name}).");
+            }
+            finally { if (accepted) pipe.Disconnect(); }
+        }
+    }
+
+    private async Task<JsonObject> Respond(JsonObject request, CancellationToken stop)
+    {
+        try
+        {
+            if (RuleJson.Text(request, "cmd") == "poke")
+            {
+                await reload(stop).WaitAsync(stop);
+                return new() { ["result"] = null };
+            }
+            return new() { ["result"] = await handle(request, stop).WaitAsync(stop) };
+        }
+        catch (ActionException e) { return new() { ["error"] = e.Message }; }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            log?.Error($"Could not run a history command ({e.GetType().Name}).");
+            return new() { ["error"] = "Could not complete the history command" };
+        }
+    }
+}
+
+public sealed class HistoryClient(string name)
+{
+    private readonly string name = HistoryPipe.ValidateName(name);
+
+    public async Task<JsonObject?> Send(JsonObject request, CancellationToken stop = default)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        deadline.CancelAfter(HistoryPipe.Timeout);
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, HistoryPipe.Options, TokenImpersonationLevel.Identification);
+        try { await pipe.ConnectAsync(deadline.Token); }
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested) { return null; }
+        try
+        {
+            await HistoryPipe.Write(pipe, request, deadline.Token);
+            return await HistoryPipe.Read(pipe, deadline.Token);
+        }
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested) { return null; }
+        catch (EndOfStreamException) { return null; }
+    }
+
+    public async Task Poke(CancellationToken stop = default)
+    {
+        await Send(new JsonObject { ["cmd"] = "poke" }, stop);
+    }
+}
+
+[SupportedOSPlatform("windows")]
+internal static class WindowsLocalPipe
+{
+    public static NamedPipeServerStream Create(string name)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new UnauthorizedAccessException();
+        var security = new PipeSecurity();
+        security.SetOwner(identity.Owner ?? user);
+        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+        var descriptor = GCHandle.Alloc(security.GetSecurityDescriptorBinaryForm(), GCHandleType.Pinned);
+        try
+        {
+            var attributes = new SecurityAttributes
+            {
+                Length = Marshal.SizeOf<SecurityAttributes>(),
+                SecurityDescriptor = descriptor.AddrOfPinnedObject(),
+            };
+            const uint duplex = 3, firstInstance = 0x0008_0000, rejectRemoteClients = 8;
+            // The managed constructor cannot set the remote-client mode. Use its current-user ACL model
+            // and set PIPE_REJECT_REMOTE_CLIENTS atomically when the Windows pipe instance is created.
+            var handle = CreateNamedPipe(@"\\.\pipe\" + name, duplex | firstInstance | (uint)PipeOptions.Asynchronous,
+                rejectRemoteClients, 1, 0, 0, 0, ref attributes);
+            try
+            {
+                if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
+                return new NamedPipeServerStream(PipeDirection.InOut, isAsync: true, isConnected: false, handle);
+            }
+            catch { handle.Dispose(); throw; }
+        }
+        finally { descriptor.Free(); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        public int Length;
+        public IntPtr SecurityDescriptor;
+        public int InheritHandle;
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateNamedPipeW", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafePipeHandle CreateNamedPipe(string name, uint openMode, uint pipeMode, uint maxInstances,
+        uint outSize, uint inSize, uint timeout, ref SecurityAttributes attributes);
+}
