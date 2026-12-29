@@ -1,0 +1,23 @@
+name: Twin
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  twin:
+    uses: roypadina/PadinaDesignSystem/.github/workflows/twin.yml@cb6aba7ce730d89f01d5c9a2c2503f34fb4ad84c
+    with:
+      repo: roypadina/maccyplus
+      seen: external/maccyplus
+      shared: shared.txt
+      answers: MAC-CHANGES.md
+      since: c28ca8ecc0f861b6e659e6258e15e7caff95dc8a # never move it: that would hide changes
+      code: Maccy

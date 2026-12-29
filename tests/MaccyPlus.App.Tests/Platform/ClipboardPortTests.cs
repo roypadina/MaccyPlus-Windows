@@ -1,0 +1,52 @@
+using System.Windows.Threading;
+using MaccyPlus.App.Platform;
+using MaccyPlus.Core;
+
+namespace MaccyPlus.App.Tests;
+
+public sealed class ClipboardPortTests
+{
+    [Fact]
+    public async Task OwnWriteKeepsTheCloudMarkAndDeliversChangeOnTheUiThread()
+    {
+        // The real clipboard belongs to this disposable CI session.
+        if (Environment.GetEnvironmentVariable("MACCYPLUS_TEST_CLIPBOARD") != "1") return;
+
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            var ui = Dispatcher.CurrentDispatcher;
+            ui.BeginInvoke(new Action(async () =>
+            {
+                try
+                {
+                    using var port = new ClipboardPort(ui);
+                    try
+                    {
+                        var changed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        port.Changed += () => changed.TrySetResult(ui.CheckAccess());
+                        Assert.True(await port.Write([ClipContent.OfText("Invented clipboard clip")], OwnWrite.Picked, keepLocal: true));
+                        var sequence = port.Sequence;
+                        Assert.True(port.IsOwnSequence(sequence));
+                        Assert.True(await changed.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+                        var marks = Assert.IsType<ClipboardMarks>(await port.Marks());
+                        Assert.Equal(OwnWrite.Picked, marks.Own);
+                        Assert.False(marks.CanUploadToCloud);
+                        Assert.False(await port.Write([ClipContent.OfText("This write should be refused")], OwnWrite.ActionResult,
+                            keepLocal: false, onlyIf: unchecked(sequence - 1)));
+                        var values = await port.Read(marks, new HashSet<ClipFormat> { ClipFormat.Text });
+                        Assert.Equal("Invented clipboard clip", System.Text.Encoding.UTF8.GetString(Assert.Single(values!).Data()!));
+                    }
+                    finally { await port.Clear(); }
+                    completion.SetResult();
+                }
+                catch (Exception e) { completion.SetException(e); }
+                finally { ui.BeginInvokeShutdown(DispatcherPriority.Send); }
+            }));
+            Dispatcher.Run();
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await completion.Task.WaitAsync(TimeSpan.FromSeconds(15));
+    }
+}

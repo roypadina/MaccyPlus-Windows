@@ -1,0 +1,24 @@
+name: Windows app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Build the setup of a release
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    uses: roypadina/PadinaDesignSystem/.github/workflows/windows-app.yml@cb6aba7ce730d89f01d5c9a2c2503f34fb4ad84c
+    with:
+      tests: dotnet test tests/MaccyPlus.App.Tests --filter FullyQualifiedName~SetupTests
+      publish: ./publish.ps1
+      setup-script: ./setup.iss
+      release: ${{ inputs.release == true }}
+      update-key: ${{ vars.WINDOWS_UPDATE_PUBLIC_KEY }}
+      feedback-endpoint: https://roypadina-app-feedback.roypadina.workers.dev
