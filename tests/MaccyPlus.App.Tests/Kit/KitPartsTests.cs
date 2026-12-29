@@ -49,11 +49,23 @@ public sealed class KitPartsTests
     }
 
     [Fact]
-    public void TourHasSevenPagesAndFirstWindowsVersionHasNoNews()
+    public void TourHasSevenPagesAndTrayOffersTheReleasedNews() => Ui.Run(() =>
     {
+        using var sample = new Sample(clips: false);
         Assert.Equal(new[] { "history", "actions", "rules", "shortcuts", "plugins", "agents", "menu" },
             GuidePages.Tour.Select(page => page.Id));
         Assert.All(GuidePages.Tour, page => Assert.False(string.IsNullOrWhiteSpace(page.Picture)));
-        Assert.Empty(GuidePages.News);
+        var page = Assert.Single(GuidePages.News);
+        Assert.Equal("history", page.ShowInGuide);
+        var news = Assert.Single(sample.Model.TrayMenu(), entry => entry?.Title == "What's New in MaccyPlus");
+        Assert.NotNull(news?.Run);
+    });
+
+    [Fact]
+    public void ReceiptKeepsThePitchAndTheClosingLine()
+    {
+        var receipt = KitParts.Receipt(128, 34, Now);
+        Assert.Equal("MaccyPlus is free, open source\nand made by one person.\nTip the human behind the clipboard?", receipt.Pitch);
+        Assert.EndsWith("at most 3× a year.", receipt.QuietNote);
     }
 }

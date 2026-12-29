@@ -23,9 +23,10 @@ internal static class KitPictures
         for (var index = 0; index < GuidePages.Tour.Count; index++)
         {
             var page = index;
-            Draw($"guide-{index}-{GuidePages.Tour[index].Id}", () => Guide(page), 560, "MaccyPlus Guide", height: 592);
+            Draw($"guide-{index}-{GuidePages.Tour[index].Id}", () => Guide(GuidePages.Tour, page), 560, "MaccyPlus Guide", height: 592);
         }
-        Draw("welcome", () => Welcome.Body(model, () => { }, () => { }), Welcome.Width, "Welcome");
+        Draw("whats-new", () => Guide(GuidePages.News, 0, news: true), 560, "What's New in MaccyPlus", height: 592);
+        Draw("welcome", () => Welcome.Body(model, () => { }), Welcome.Width, "Welcome");
         Draw("about", () => AboutWindow.Body(model, () => { }), AboutWindow.Width, "About MaccyPlus");
         Draw("update", () => View(typeof(UpdateWindow), "Content", model.Kit.Updater,
             new UpdateState(UpdateStatus.Available, "2.14.1", "Improved searching by label."), (Action)(() => { })), 560, "MaccyPlus");
@@ -54,17 +55,17 @@ internal static class KitPictures
         }
     }
 
-    private static FrameworkElement Guide(int index)
+    private static FrameworkElement Guide(IReadOnlyList<GuidePage> pages, int index, bool news = false)
     {
-        var pages = GuidePages.Tour;
         var assembly = typeof(GuidePage).Assembly;
         var label = assembly.GetType("PadinaKit.GuideLabel", throwOnError: true)!;
         var labels = Array.CreateInstance(label, pages.Count);
         for (var i = 0; i < pages.Count; i++)
-            labels.SetValue(Activator.CreateInstance(label, Any, null, [null, null], null), i);
+            labels.SetValue(Activator.CreateInstance(label, Any, null,
+                [news ? GuideSchedule.Badge(pages[i], "0").Text : null, null], null), i);
         var view = assembly.GetType("PadinaKit.GuideView", throwOnError: true)!;
         return (FrameworkElement)Activator.CreateInstance(view, Any, null,
-            ["MaccyPlus", pages, labels, index, false, (Action)(() => { }), (Action<string>)(_ => { })], null)!;
+            ["MaccyPlus", pages, labels, index, news, (Action)(() => { }), (Action<string>)(_ => { })], null)!;
     }
 
     private static FrameworkElement Report(AppModel model, KitApp app, FeedbackKind kind)

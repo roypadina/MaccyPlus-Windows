@@ -1,0 +1,104 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using MaccyPlus.App;
+using PadinaDesign;
+using Pictures;
+
+namespace MaccyPlus.App.Tests;
+
+public sealed class WindowTests
+{
+    [Theory]
+    [InlineData(AboutWindow.Width, false, false)]
+    [InlineData(320, true, true)]
+    public void AboutCentersItsDividersAndKeepsTheCreditsReachable(double width, bool dark, bool contrast) => Ui.Run(() =>
+    {
+        PDLook.Use(dark, highContrast: contrast);
+        try
+        {
+            using var sample = new Sample(clips: false);
+            var body = AboutWindow.Body(sample.Model, () => { });
+            body.Measure(new Size(width, double.PositiveInfinity));
+            using var view = new HiddenView(body, width, Math.Ceiling(body.DesiredSize.Height));
+
+            var icon = Assert.Single(Ui.Parts<Image>(body), image => image.Width == 96);
+            var iconAt = icon.TranslatePoint(new Point(0, 0), body);
+            Assert.InRange(iconAt.X + icon.ActualWidth / 2, width / 2 - 1, width / 2 + 1);
+            Assert.InRange(iconAt.Y, 31, 33);
+            var dividers = Ui.Parts<Border>(body).Where(border => border.Height == 1).ToArray();
+            Assert.Equal(2, dividers.Length);
+            Assert.All(dividers, line =>
+            {
+                Assert.InRange(line.TranslatePoint(new Point(0, 0), body).X, 23, 25);
+                Assert.InRange(line.ActualWidth, width - 49, width - 47);
+            });
+            var credit = Assert.Single(Ui.Parts<TextBlock>(body), text => text.Text.StartsWith("MaccyPlus ©", StringComparison.Ordinal));
+            Assert.InRange(body.ActualHeight - credit.TranslatePoint(new Point(0, credit.ActualHeight), body).Y, 23, 25);
+            Assert.Equal(TextWrapping.Wrap, credit.TextWrapping);
+            Assert.Contains(Ui.Parts<Hyperlink>(body), link => link.NavigateUri == new Uri("https://maccy.app"));
+            Assert.Contains(Ui.Parts<Hyperlink>(body), link => link.NavigateUri == new Uri(KitParts.Repository + "/issues"));
+            var filled = Assert.Single(Ui.Parts<PDButton>(body), button => button.Style == Application.Current.FindResource("PD.Filled"));
+            Assert.Same(Ui.Find<PDButton>(body, "Support on Ko-fi ☕"), filled);
+        }
+        finally { PDLook.Use(dark: false); }
+    });
+
+    [Fact]
+    public void EditorStartsQuietAndSavesWithoutChangingMetadata() => Ui.Run(() =>
+    {
+        using var sample = new Sample(clips: false);
+        var clip = sample.Add("Example text", "notepad.exe", "sample-label", "An example note.");
+        sample.Model.History.SetPin(clip.Id, "m");
+        var body = ItemEditorWindow.Picture(sample.Model, clip);
+        body.Measure(new Size(540, double.PositiveInfinity));
+        using var view = new HiddenView(body, 540, Math.Ceiling(body.DesiredSize.Height));
+
+        var title = Ui.Find<TextBox>(body, "Title");
+        var content = Ui.Find<TextBox>(body, "Content");
+        var done = Ui.Find<PDButton>(body, "Done");
+        Assert.Equal(title.Text, title.SelectedText);
+        Assert.DoesNotContain("Label", Ui.Words(body));
+        Assert.DoesNotContain("Note", Ui.Words(body));
+        Assert.Equal(new Thickness(8), content.Padding);
+        Assert.Equal(VerticalAlignment.Top, content.VerticalContentAlignment);
+        var contentHost = Assert.IsType<ScrollViewer>(content.Template.FindName("PART_ContentHost", content));
+        Assert.Equal(0, contentHost.TranslatePoint(new Point(0, 0), content).Y, 0);
+        var gap = done.TranslatePoint(new Point(0, 0), body).Y - content.TranslatePoint(new Point(0, content.ActualHeight), body).Y;
+        Assert.InRange(gap, 15, 17);
+        Assert.False(done.IsEnabled);
+        Assert.Same(Application.Current.FindResource("PD.Quiet"), done.Style);
+
+        title.Text = "Edited title";
+        Assert.True(done.IsEnabled);
+        Assert.Same(Application.Current.FindResource("PD.Filled"), done.Style);
+        title.Text = clip.Title;
+        Assert.False(done.IsEnabled);
+        Assert.Same(Application.Current.FindResource("PD.Quiet"), done.Style);
+
+        content.Text = "Edited text";
+        Ui.Click(body, "Done");
+        Assert.Equal("Edited text", MaccyPlus.Core.ClipText.PlainText(clip));
+        Assert.Equal("sample-label", clip.Label);
+        Assert.Equal("An example note.", clip.Note);
+    });
+
+    [Fact]
+    public void WelcomeUsesTheConfiguredShortcutAndWrapsTheSupportText() => Ui.Run(() =>
+    {
+        using var sample = new Sample(clips: false);
+        sample.Model.Settings.Update(settings => settings with { PopupShortcut = "alt+win+c" });
+        var body = Welcome.Body(sample.Model, () => { });
+        const double width = 390;
+        body.Measure(new Size(width, double.PositiveInfinity));
+        using var view = new HiddenView(body, width, Math.Ceiling(body.DesiredSize.Height));
+
+        Assert.Contains(Ui.Words(body), words => words.Contains("press Win+Alt+C", StringComparison.Ordinal));
+        Assert.Contains("Actions work on what you copy.", Ui.Words(body));
+        Assert.Contains(Ui.Words(body), words => words.Contains("taskbar's hidden icons", StringComparison.Ordinal));
+        var pitch = Assert.Single(Ui.Parts<TextBlock>(body), text => text.Text.StartsWith("If MaccyPlus saves you time", StringComparison.Ordinal));
+        Assert.Equal(TextWrapping.Wrap, pitch.TextWrapping);
+        Assert.True(pitch.ActualHeight > pitch.FontSize * 2);
+        Assert.Same(Application.Current.FindResource(PDColor.Window), Assert.IsType<Border>(body).Background);
+    });
+}
