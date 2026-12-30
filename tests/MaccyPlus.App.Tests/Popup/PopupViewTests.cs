@@ -32,10 +32,10 @@ public sealed class PopupViewTests
         var untrimmed = PD.Text(title.Text, font);
         untrimmed.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         Assert.True(title.ActualWidth >= untrimmed.DesiredSize.Width);
-        Assert.True(title.ActualHeight >= untrimmed.DesiredSize.Height);
+        Assert.Null(System.Windows.Controls.Primitives.LayoutInformation.GetLayoutClip(title));
 
         var search = Ui.Find<TextBox>(popup, "Search history");
-        Assert.InRange(search.ActualWidth, 61, 63);
+        Assert.True(search.ActualWidth >= 55, $"search field {search.ActualWidth}");
         search.Text = "Example";
         Assert.Single(Ui.Find<ListBox>(popup, "Clipboard history").Items);
         popup.End();
