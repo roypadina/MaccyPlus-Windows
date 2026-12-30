@@ -128,6 +128,18 @@ public sealed class WindowTests
     });
 
     [Fact]
+    public void AStartThatCountsAsRanBeforeSendsNothingUntilWelcomeWasShown() => Ui.Run(() =>
+    {
+        using var sample = new Sample(clips: false, rules: false, feedbackEndpoint: new("https://relay.invalid/"));
+        var kit = sample.Model.Kit;
+
+        // After a silent install a start after an update passes ranBefore, with Welcome never shown.
+        Assert.True(kit.Begin(new(MaccyPlus.Core.StartAction.Background, true), ranBefore: true).IsCompletedSuccessfully);
+
+        Assert.True(kit.Usage.AwaitingWelcome);
+    });
+
+    [Fact]
     public void WelcomeUsesTheConfiguredShortcutAndWrapsTheSupportText() => Ui.Run(() =>
     {
         using var sample = new Sample(clips: false);

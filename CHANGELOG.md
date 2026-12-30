@@ -4,6 +4,10 @@ All notable changes to MaccyPlus for Windows. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+
+- After a silent install, no usage data is sent until Welcome has shown its switch, also after an update.
+
 ## [2.14.1] - 2026-12-30
 
 The first public version, a beta. MaccyPlus keeps a searchable history of what you copy and offers actions for it: open a ticket, search the web, paste as plain text, send it to your phone. It does what MaccyPlus for the Mac does in version 2.14.0. MaccyPlus is an independent fork of Maccy. It is not affiliated with or endorsed by Maccy or its author.
