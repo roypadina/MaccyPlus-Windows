@@ -4,7 +4,10 @@
 
 MaccyPlus keeps a searchable clipboard history for Windows. It remembers text, pictures and copied files. Pin items you use often, give a clip a label or note, and find it again by typing. Rules can open a copied link, look up a ticket, tidy a terminal command or send a clip to your phone.
 
-This is the Windows version of [MaccyPlus for Mac](https://github.com/roypadina/maccyplus). The Windows setup targets Windows 11 on x64-compatible PCs.
+This is the Windows version of [MaccyPlus for Mac](https://github.com/roypadina/maccyplus), an independent fork of [Maccy](https://github.com/p0deje/Maccy). It is not affiliated with or endorsed by Maccy or its author. The Windows setup targets Windows 11 on x64-compatible PCs.
+
+The installer is unsigned for now. Windows may show “Windows protected your PC,”
+and Smart App Control may block it.
 
 ## Clipboard history
 
