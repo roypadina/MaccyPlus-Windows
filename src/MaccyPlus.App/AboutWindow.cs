@@ -33,7 +33,7 @@ internal static class AboutWindow
         var group = V(12,
             new Image { Source = PDLook.AppIcon, Width = 96, Height = 96 }.Smooth(),
             V(2, Center("MaccyPlus", PDFont.Sentence, PDColor.Ink).Heading(1),
-                Center($"Version {kit.App.Version} ({KitParts.Build})", PDFont.Meta),
+                Center($"Version {kit.App.Version} ({KitParts.Build}) · Beta", PDFont.Meta),
                 new PDButton(update.Title, () => update.Run?.Invoke(), "Check for a new MaccyPlus version", small: true)
                 {
                     IsEnabled = update.Enabled, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 4, 0, 0),
