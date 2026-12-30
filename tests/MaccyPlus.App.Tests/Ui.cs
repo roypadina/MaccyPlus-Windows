@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -6,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using MaccyPlus.App;
 using PadinaDesign;
@@ -141,21 +143,55 @@ internal sealed class HiddenView : IDisposable
 
     public HiddenView(Window window, double width, double height) : this(Take(window), width, height) => _window = window;
 
-    public HiddenView(FrameworkElement content, double width, double height)
+    /// <param name="height">0: as high as the content.</param>
+    /// <param name="scale">The display scale: layout is rounded to its pixels, as on a real screen.</param>
+    public HiddenView(FrameworkElement content, double width, double height, double scale = 1)
     {
         Content = content;
-        _root = new Border { Child = content, Width = width, Height = height, UseLayoutRounding = true };
+        _root = new Border { Child = content, Width = width, Height = height > 0 ? height : double.NaN, UseLayoutRounding = true };
         Source = new HwndSource(new HwndSourceParameters("WPF tests")
         {
             Width = 10, Height = 10, WindowStyle = unchecked((int)0x80000000), PositionX = -32000, PositionY = -32000,
         }) { RootVisual = _root };
-        var size = new Size(width, height);
-        _root.Measure(size);
+        if (scale != 1) UseScale(new DpiScale(scale, scale));
+        _root.Measure(new Size(width, height > 0 ? height : double.PositiveInfinity));
+        var size = height > 0 ? new Size(width, height) : _root.DesiredSize;
         _root.Arrange(new Rect(size));
         _root.UpdateLayout();
         Ui.Pump();
+        // Templates and Loaded handlers have added parts since.
+        if (scale != 1)
+        {
+            UseScale(new DpiScale(scale, scale));
+            _root.Measure(new Size(width, height > 0 ? height : double.PositiveInfinity));
+            if (height <= 0) size = _root.DesiredSize;
+        }
         _root.Arrange(new Rect(size));
         _root.UpdateLayout();
+    }
+
+    private void UseScale(DpiScale scale)
+    {
+        VisualTreeHelper.SetRootDpi(_root, scale);
+        foreach (var part in Ui.Parts<UIElement>(_root))
+        {
+            part.InvalidateMeasure();
+            part.InvalidateArrange();
+        }
+    }
+
+    /// <summary>A picture in the pixels of <paramref name="scale"/>.</summary>
+    public void Save(string path, double scale)
+    {
+        _root.SetResourceReference(Border.BackgroundProperty, PDColor.Window);
+        _root.UpdateLayout();
+        var picture = new RenderTargetBitmap((int)Math.Round(_root.ActualWidth * scale), (int)Math.Round(_root.ActualHeight * scale),
+            96 * scale, 96 * scale, PixelFormats.Pbgra32);
+        picture.Render(_root);
+        var png = new PngBitmapEncoder { Frames = { BitmapFrame.Create(picture) } };
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        using var file = File.Create(path);
+        png.Save(file);
     }
 
     private static FrameworkElement Take(Window window)

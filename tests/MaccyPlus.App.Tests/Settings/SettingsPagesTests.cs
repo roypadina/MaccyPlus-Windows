@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -42,6 +43,55 @@ public sealed class SettingsPagesTests
             }
             finally { PDLook.Use(dark: false); }
         });
+    }
+
+    /// <summary>Every page and sheet the picture tool draws. With MACCYPLUS_PICTURES set, the Ignore page is saved at each scale.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(1.75)]
+    public void NoTextInSettingsIsCutAtThisDisplayScale(double scale) => Ui.Run(() =>
+    {
+        var cut = new List<string>();
+        foreach (var scene in SettingsPictures.Scenes())
+        {
+            using var sample = new Sample();
+            using var settings = scene.View(sample, out var body);
+            using var view = new HiddenView(body, scene.Width, scene.Height, scale);
+            Assert.Equal(scale, VisualTreeHelper.GetDpi(Ui.Parts<TextBlock>(body).Last()).DpiScaleY);
+            cut.AddRange(CutTexts(body).Select(text => $"{scene.Name}: {text}"));
+            if (scene.Page == "Ignore" && scene.Height == 0 && Environment.GetEnvironmentVariable("MACCYPLUS_PICTURES") is { Length: > 0 } folder)
+                view.Save(Path.Combine(folder, $"{scene.Name}-at-{scale * 100:0}.png"), scale);
+        }
+        Assert.Empty(cut);
+    });
+
+    /// <summary>What was wrong on a PC at 125 %, so the check above is known to see it.</summary>
+    [Fact]
+    public void TheCheckSeesALineThatWpfCuts() => Ui.Run(() =>
+    {
+        var row = new ListBoxItem { MinHeight = 26, Content = new TextBlock { Text = "Clipboard Viewer Ignore", FontSize = 14, Margin = new Thickness(0, -5, 0, -5) } };
+        row.SetResourceReference(FrameworkElement.StyleProperty, "PD.CardItem");
+        var rows = new StackPanel { Children = { row } };
+        using var view = new HiddenView(rows, 400, 0, 1.25);
+        Assert.Equal(["Clipboard Viewer Ignore"], CutTexts(rows));
+    });
+
+    private static IEnumerable<string> CutTexts(FrameworkElement root)
+    {
+        foreach (var text in Ui.Parts<TextBlock>(root).Where(text => text.ActualHeight > 0 && text.Text.Length > 0))
+        {
+            var whole = new Rect(text.RenderSize);
+            for (DependencyObject? part = text; part is not null and not ScrollContentPresenter; part = VisualTreeHelper.GetParent(part))
+            {
+                if (part is not FrameworkElement element || LayoutInformation.GetLayoutClip(element)?.Bounds is not { } room) continue;
+                var place = part == text ? whole : text.TransformToAncestor(element).TransformBounds(whole);
+                if (place.Top >= room.Top - 1 && place.Bottom <= room.Bottom + 1 && place.Left >= room.Left - 1 && place.Right <= room.Right + 1) continue;
+                yield return text.Text;
+                break;
+            }
+        }
     }
 
     [Fact]

@@ -27,12 +27,7 @@ internal static class SettingsPictures
             try
             {
                 using var sample = new Sample();
-                scene.Prepare?.Invoke(sample);
-                var rule = scene.Rule is { } name ? sample.Model.Rules.Rules.First(rule => rule.Name == name).Id : (Guid?)null;
-                using var view = new SettingsPages(sample.Model, page: scene.Page, rule: rule,
-                    pictureMarketplaces: scene.Page == "Plugins" ? Marketplaces(sample) : null,
-                    pictureRelease: true, picturePrograms: Programs);
-                var body = scene.Sheet?.Invoke(view) ?? view.Pages;
+                using var view = scene.View(sample, out var body);
                 PDPicture.Save(body, Path.Combine(folder, $"{scene.Name}-{theme}.png"),
                     scene.Width, scene.Height, scale, scene.Title, rounded: true);
             }
@@ -45,9 +40,21 @@ internal static class SettingsPictures
         return failures;
     }
 
-    private sealed record Scene(string Name, string Page = "General", string? Rule = null, Action<Sample>? Prepare = null,
+    internal sealed record Scene(string Name, string Page = "General", string? Rule = null, Action<Sample>? Prepare = null,
         Func<SettingsPages, FrameworkElement>? Sheet = null, double Width = SettingsWindow.DefaultWidth,
-        double Height = SettingsWindow.DefaultHeight, string Title = "MaccyPlus Settings");
+        double Height = SettingsWindow.DefaultHeight, string Title = "MaccyPlus Settings")
+    {
+        public SettingsPages View(Sample sample, out FrameworkElement body)
+        {
+            Prepare?.Invoke(sample);
+            var rule = Rule is { } name ? sample.Model.Rules.Rules.First(rule => rule.Name == name).Id : (Guid?)null;
+            var view = new SettingsPages(sample.Model, page: Page, rule: rule,
+                pictureMarketplaces: Page == "Plugins" ? Marketplaces(sample) : null,
+                pictureRelease: true, picturePrograms: Programs);
+            body = Sheet?.Invoke(view) ?? view.Pages;
+            return view;
+        }
+    }
 
     private static IReadOnlyList<MarketplaceListing> Marketplaces(Sample sample)
     {
@@ -67,7 +74,7 @@ internal static class SettingsPictures
         ];
     }
 
-    private static IEnumerable<Scene> Scenes()
+    internal static IEnumerable<Scene> Scenes()
     {
         foreach (var page in SettingsWindow.PageNames)
         {

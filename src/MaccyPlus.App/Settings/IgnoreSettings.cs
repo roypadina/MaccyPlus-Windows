@@ -199,10 +199,21 @@ internal sealed partial class SettingsPages
 
     private static ListBoxItem CardItem(string id, string title, FrameworkElement content, bool compact = true)
     {
-        if (compact) content.Margin = new Thickness(0, -5, 0, -5);
-        var item = new ListBoxItem { Content = content, Tag = id, MinHeight = 26 }.Named(title);
+        var item = (compact ? new LowRow() : new ListBoxItem()).Named(title);
+        (item.Content, item.Tag, item.MinHeight) = (content, id, 26);
         item.SetResourceReference(FrameworkElement.StyleProperty, "PD.CardItem");
         return item;
+    }
+
+    /// <summary>Less room above and below. A negative margin on the content looks the same, until a row misses its height by a
+    /// fraction of a pixel, as at 125 %: then WPF cuts off all that stands out.</summary>
+    private sealed class LowRow : ListBoxItem
+    {
+        public override void OnApplyTemplate()
+        {
+            base.OnApplyTemplate();
+            if (GetTemplateChild("Back") is Border back) back.Padding = new Thickness(8, 2, 8, 2);
+        }
     }
 
     private sealed class IgnoreList : DockPanel

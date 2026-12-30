@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\MaccyPlus.App\MaccyPlus.App.csproj" />
     <Compile Include="..\..\tools\Pictures\Sample.cs" Link="Sample.cs" />
+    <Compile Include="..\..\tools\Pictures\SettingsPictures.cs" Link="SettingsPictures.cs" />
     <Using Include="Xunit" />
   </ItemGroup>
 
