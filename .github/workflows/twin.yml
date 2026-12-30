@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   twin:
-    uses: roypadina/PadinaDesignSystem/.github/workflows/twin.yml@173d8da392b7e2e9b975578394d6439d6147d337
+    uses: roypadina/PadinaDesignSystem/.github/workflows/twin.yml@bc1085006ca8f72dfd0c82fe15f3adbc5d6fbada
     with:
       repo: roypadina/maccyplus
       seen: external/maccyplus

@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   windows:
-    uses: roypadina/PadinaDesignSystem/.github/workflows/windows-app.yml@173d8da392b7e2e9b975578394d6439d6147d337
+    uses: roypadina/PadinaDesignSystem/.github/workflows/windows-app.yml@bc1085006ca8f72dfd0c82fe15f3adbc5d6fbada
     with:
       tests: dotnet test tests/MaccyPlus.App.Tests --filter FullyQualifiedName~SetupTests
       publish: ./publish.ps1
