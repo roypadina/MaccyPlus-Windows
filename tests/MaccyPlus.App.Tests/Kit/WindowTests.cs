@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using MaccyPlus.App;
 using PadinaDesign;
+using PadinaKit;
 using Pictures;
 
 namespace MaccyPlus.App.Tests;
@@ -81,6 +82,49 @@ public sealed class WindowTests
         Assert.Equal("Edited text", MaccyPlus.Core.ClipText.PlainText(clip));
         Assert.Equal("sample-label", clip.Label);
         Assert.Equal("An example note.", clip.Note);
+    });
+
+    [Theory]
+    [InlineData("Done")]
+    [InlineData("Close")]
+    public void FirstWelcomeHoldsUsageAndRemembersAnOptOut(string dismiss) => Ui.Run(() =>
+    {
+        using var sample = new Sample(clips: false, rules: false, feedbackEndpoint: new("https://relay.invalid/"));
+        var kit = sample.Model.Kit;
+        var now = DateTimeOffset.UtcNow;
+        kit.Usage.Start(now);
+        Assert.True(kit.Usage.AwaitingWelcome);
+        var attempt = kit.Usage.SendIfDueAsync(now.AddDays(2), now);
+        Assert.True(attempt.IsCompletedSuccessfully);
+        Assert.False(attempt.Result);
+        Assert.Null(KitStore.For(kit.App).Node("usage.state")?["Install"]);
+
+        sample.Model.ShowWelcome();
+        var window = Assert.Single(Application.Current.Windows.OfType<PDWindow>(), candidate => candidate.Title == "Welcome");
+        try
+        {
+            Assert.True(kit.WelcomeShown);
+            Assert.True(kit.Usage.AwaitingWelcome);
+            var toggle = Assert.Single(Ui.Parts<PDToggle>(window), item =>
+                Ui.Words(item).Contains("Share anonymous usage data"));
+            var box = Assert.Single(Ui.Parts<CheckBox>(toggle));
+            Assert.True(box.IsChecked);
+            box.IsChecked = false;
+            Assert.False(kit.Usage.Enabled);
+
+            if (dismiss == "Done") Ui.Click(window, "Done");
+            else window.Close();
+
+            Assert.False(window.IsVisible);
+            Assert.False(kit.Usage.AwaitingWelcome);
+            var saved = KitStore.For(kit.App);
+            Assert.True(saved.Flag("didShowWelcome"));
+            Assert.False(new UsageData(kit.App, saved, KitParts.Build, () => kit.Updater.ForUsageData).Enabled);
+        }
+        finally
+        {
+            if (window.IsVisible) window.Close();
+        }
     });
 
     [Fact]

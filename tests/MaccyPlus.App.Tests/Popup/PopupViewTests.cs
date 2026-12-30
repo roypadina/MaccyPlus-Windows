@@ -18,6 +18,30 @@ namespace MaccyPlus.App.Tests;
 public sealed class PopupViewTests
 {
     [Fact]
+    public void TitleFitsAlongsideSearchAtTheMinimumPopupWidth() => Ui.Run(() =>
+    {
+        using var sample = new Sample(clips: false, rules: false);
+        sample.Add("Example", "notepad.exe");
+        sample.Add("Other", "notepad.exe");
+        var popup = new PopupView(sample.Model, picture: true);
+        popup.Begin(false, ItemModifiers.None);
+        using var rendered = new HiddenView(popup, 200, 300);
+
+        var title = Assert.Single(Ui.Parts<TextBlock>(popup), item => item.Text == "MaccyPlus");
+        var font = PDFont.Meta with { Weight = FontWeights.Medium };
+        var untrimmed = PD.Text(title.Text, font);
+        untrimmed.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        Assert.True(title.ActualWidth >= untrimmed.DesiredSize.Width);
+        Assert.True(title.ActualHeight >= untrimmed.DesiredSize.Height);
+
+        var search = Ui.Find<TextBox>(popup, "Search history");
+        Assert.InRange(search.ActualWidth, 61, 63);
+        search.Text = "Example";
+        Assert.Single(Ui.Find<ListBox>(popup, "Clipboard history").Items);
+        popup.End();
+    });
+
+    [Fact]
     public void TheDamagedSettingsBannerAsksBeforeRepairing()
     {
         Ui.Run(() =>

@@ -18,7 +18,11 @@ internal static class Welcome
         if (window is null)
         {
             window = new PDWindow("Welcome", Body(model, () => window?.Close()), Width);
-            window.Closed += (_, _) => window = null;
+            window.Closed += (_, _) =>
+            {
+                model.Kit.Usage.AwaitingWelcome = false;
+                window = null;
+            };
         }
         window.Bring();
     }
@@ -57,6 +61,7 @@ internal static class Welcome
                 Point("\uE897", "Icon missing?",
                     "Click the arrow near the clock to see the taskbar's hidden icons. Drag MaccyPlus to the taskbar to keep it visible."),
                 V(6, new PDGroup("", start), startStatus.Margin(6, 0, 6)),
+                UsageSettings.WelcomeGroup(model.Kit.Usage, "Settings › General"),
                 Box(Fill(V(2, Text("Free and open source", PDFont.Title, wrap: true).Heading(2),
                         Text("If MaccyPlus saves you time, a coffee on Ko-fi keeps the next one coming.", PDFont.Meta, PDColor.SecondaryInk, wrap: true)),
                         right: new PDButton(support.Title, () => support.Run?.Invoke(), "Open Ko-fi in your browser", small: true).Margin(12)),

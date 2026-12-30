@@ -34,10 +34,11 @@ internal sealed class KitParts : IDisposable
         this.model = model;
         this.preview = preview;
         App = pictureApp ?? KitApp.From(typeof(KitParts).Assembly, "MaccyPlus", Slug, Repository, model.DataFolder);
-        store = preview ? new KitStore(null) : KitStore.For(App);
+        store = preview && App.FeedbackEndpoint is null ? new KitStore(null) : KitStore.For(App);
         if (!preview) FileWindow.Start(store);
         Updater = new(App, store, UpdateWindow.Host(Application.Current, () => model.BusyWith ?? Cards?.Report.BusyWith, model.FinishWork, model.Quit));
         Usage = new(App, store, Build, () => Updater.ForUsageData, KitApps.UninstallKeys, appSettings: () => UsageFacts.Settings(model));
+        Usage.AwaitingWelcome = !WelcomeShown;
         Guide = new(App, store, new(GuidePages.Tour(model), GuidePages.News, () => model.ShowsWindow || model.BusyWith is not null));
         GuidePages.Follow(model);
         Guide.OpenedByUser += news =>
@@ -116,6 +117,7 @@ internal sealed class KitParts : IDisposable
 
     public async Task Begin(StartOptions options, bool ranBefore)
     {
+        if (ranBefore) Usage.AwaitingWelcome = false;
         var now = DateTimeOffset.UtcNow;
         if (store.Date(Installed) is null) store.Set(Installed, now);
         AddToPath();

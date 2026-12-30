@@ -12,14 +12,14 @@ namespace Pictures;
 /// </summary>
 internal sealed class Sample : IDisposable
 {
-    public Sample(bool clips = true, bool rules = true, Func<uint, Task<bool>>? paste = null)
+    public Sample(bool clips = true, bool rules = true, Func<uint, Task<bool>>? paste = null, Uri? feedbackEndpoint = null)
     {
         Folder = Directory.CreateTempSubdirectory("maccyplus-sample").FullName;
         Model = new(new(Folder, Clipboard, Clipboard.IsOwn, Shell, Notices, new PlainProtector(), new QuietLog())
         {
             Preview = true, Time = Time, Paste = (_, sequence) => paste?.Invoke(sequence) ?? Task.FromResult(false)
         },
-            new KitApp { Name = "MaccyPlus", Slug = KitParts.Slug, Repo = new(KitParts.Repository), Version = "2.14.0", DataFolder = Folder });
+            new KitApp { Name = "MaccyPlus", Slug = KitParts.Slug, Repo = new(KitParts.Repository), Version = "2.14.0", DataFolder = Folder, FeedbackEndpoint = feedbackEndpoint });
         if (rules) AddRules();
         if (clips) AddClips();
         // Picture mode renders synchronously, so warm the worker's results before drawing.

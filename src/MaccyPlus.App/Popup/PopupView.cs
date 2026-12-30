@@ -34,7 +34,7 @@ internal sealed partial class PopupView : Border
     private readonly TextBlock empty = PD.Text("No matching clips", PDFont.Meta, PDColor.SecondaryInk);
     private readonly PDSearch search;
     private readonly TextBox query;
-    private readonly TextBlock name = PD.Text("Maccy", PDFont.Meta with { Weight = FontWeights.Medium }, PDColor.SecondaryInk).Margin(11, 0, 9);
+    private readonly TextBlock name = PD.Text("MaccyPlus", PDFont.Meta with { Weight = FontWeights.Medium }, PDColor.SecondaryInk).Margin(11, 0, 9);
     private readonly PDButton previewButton;
     private readonly Dictionary<Guid, (Button Button, TextBlock Title, TextBlock Key)> footerRows = [];
     private readonly Guid[] footerIds = Enumerable.Range(0, 6).Select(_ => Guid.NewGuid()).ToArray();
@@ -95,7 +95,7 @@ internal sealed partial class PopupView : Border
         var clear = search.Children.OfType<PDButton>().Single();
         clear.Width = clear.Height = 22;
         clear.Content = PopupGlyph.ClearIcon();
-        name.Width = 39;
+        name.Width = 68;
         previewButton = ToolbarButton(PopupGlyph.SidebarIcon(), "Show or hide preview", TogglePreview);
         previewButton.Width = 28;
         if (picture) PictureCaret();

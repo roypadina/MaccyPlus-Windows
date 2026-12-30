@@ -6,7 +6,13 @@ All notable changes to MaccyPlus for Windows. The format follows [Keep a Changel
 
 The first Windows version. It does what MaccyPlus for the Mac does in version 2.14.0.
 
+### Changed
+
+- The clipboard history title says MaccyPlus.
+
 ### Added
+
+- Choose whether to share anonymous usage data in Welcome.
 
 - Clipboard history for text, formatted text, HTML, pictures and files, with search, pins, labels and notes. It is encrypted for your Windows account.
 - A pop-up on Win+Alt+C that works from the keyboard alone: search, choose, paste, paste without formatting, pin, edit, delete, and several clips one after the other. Its preview shows the whole clip, the program it came from and what you can do with it.

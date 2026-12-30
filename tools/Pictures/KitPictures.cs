@@ -33,7 +33,11 @@ internal static class KitPictures
             return Guide([.. GuidePages.Tour(own.Model)], 0);
         }, 560, "MaccyPlus Guide", height: 592);
         Draw("whats-new", () => Guide(GuidePages.News, 0, news: true), 560, "What's New in MaccyPlus", height: 592);
-        Draw("welcome", () => Welcome.Body(model, () => { }), Welcome.Width, "Welcome");
+        Draw("welcome", () =>
+        {
+            using var welcome = new Sample(clips: false, rules: false, feedbackEndpoint: new("https://relay.invalid/"));
+            return Welcome.Body(welcome.Model, () => { });
+        }, Welcome.Width, "Welcome");
         Draw("about", () => AboutWindow.Body(model, () => { }), AboutWindow.Width, "About MaccyPlus");
         Draw("update", () => View(typeof(UpdateWindow), "Content", model.Kit.Updater,
             new UpdateState(UpdateStatus.Available, "2.14.1", "Improved searching by label."), (Action)(() => { })), 560, "MaccyPlus");
