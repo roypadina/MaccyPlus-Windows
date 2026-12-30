@@ -65,7 +65,11 @@ function Read-Texts {
     if ($LASTEXITCODE -ne 0) { throw 'The history could not be read.' }
     @(($json | ConvertFrom-Json) | ForEach-Object { $_ } | ForEach-Object { $_.text })
 }
-function Test-Answers { & $cli history list 2>$null | Out-Null; $LASTEXITCODE -eq 0 }
+function Test-Answers {
+    $ErrorActionPreference = 'Continue'  # with Stop, Windows PowerShell 5.1 ends the script at a program's first line on stderr
+    & $cli history list 2>$null | Out-Null
+    $LASTEXITCODE -eq 0
+}
 function Get-Request {
     $request = $null
     $null = Wait-For { $got.Count -ge 1 }
@@ -280,7 +284,7 @@ try {
     Check 'It is not sent again' ($got.Count -eq 0)
 
     Stop-Own 'The app quits when asked'
-    & $cli history list 2>$null | Out-Null
+    $null = Test-Answers
     Check 'The command says 2 when the app is closed' ($LASTEXITCODE -eq 2)
     Set-Copy (New-TextCopy 'Auto while it was closed')
     Start-Process -FilePath $app -ArgumentList '--background'

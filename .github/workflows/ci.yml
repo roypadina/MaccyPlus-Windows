@@ -45,6 +45,7 @@ jobs:
         timeout-minutes: 5
         env:
           MACCYPLUS_TEST_CLIPBOARD: "1"
+          MACCYPLUS_PICTURES: ${{ github.workspace }}/pictures
         run: dotnet test tests/MaccyPlus.App.Tests -c Release --no-build
 
       - name: Published app and plugin worker
@@ -73,6 +74,9 @@ jobs:
           # Dark: the drawn pictures show both, the photo of the desktop shows this one.
           Set-ItemProperty HKCU:/Software/Microsoft/Windows/CurrentVersion/Themes/Personalize AppsUseLightTheme 0
           pwsh -NoProfile -STA -File tests/EndToEnd/end-to-end.ps1 -Program $env:LOCALAPPDATA/Programs/MaccyPlus -Shots desktop -DropClipboard
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          'Again in Windows PowerShell 5.1, as on a test PC'
+          powershell -NoProfile -STA -ExecutionPolicy Bypass -File tests/EndToEnd/end-to-end.ps1 -Program $env:LOCALAPPDATA/Programs/MaccyPlus -DropClipboard
           exit $LASTEXITCODE
 
       - name: Pictures
