@@ -11,4 +11,4 @@ pin `external/maccyplus` has passed one. States: `to do`, `done` and the commit 
 | How often the clipboard is checked | – | 2026-12-30 | not for Windows: Windows tells the app about each copy |
 | Rules open programs and scripts | – | 2026-12-30 | not for Windows: they are shown in their folder instead of started |
 | A rule that runs by itself uploads copied files | – | 2026-12-30 | not for Windows: files go out only when the user runs the action |
-| Texts in other languages | – | 2026-12-30 | no answer yet |
+| Texts in other languages | – | 2026-12-30 | not for Windows: the Windows app is in English |
