@@ -15,3 +15,6 @@ pin `external/maccyplus` has passed one. States: `to do`, `done` and the commit 
 | A rule that runs by itself uploads copied files | – | 2026-12-30 | not for Windows: files go out only when the user runs the action |
 | Texts in other languages | – | 2026-12-30 | not for Windows: the Windows app is in English |
 | The Guide and Welcome name the shortcuts that are set, also while they are open | `a3bc039` | 2026-12-30 | done `0762c0e` |
+| A typed report (bug or feature request) is back after a quit, an update or a crash | `c28ca8e` | 2026-12-30 | done `337d799` |
+| Tests of the history header and pictures from CI | `7d659bf`, `93c3e3d` | 2026-12-30 | not for Windows: tests of the Mac app's own code |
+| Version number, release texts, update feed and the README of 2.14.1 | `91d7673`, `254b8f4`, `effe766`, `20ee3ef` | 2026-12-30 | not for Windows: the Mac app's own |
