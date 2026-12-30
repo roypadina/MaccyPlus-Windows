@@ -23,12 +23,11 @@ internal static class Welcome
         window.Bring();
     }
 
+    internal static string OpenText(AppModel model) =>
+        $"Click its icon{(model.PopupKey is { } key ? $" or press {key}" : "")} to open your history. Type to search, then press Enter to {(model.Settings.Current.PasteByDefault ? "paste" : "copy")} an item.";
+
     internal static FrameworkElement Body(AppModel model, Action close)
     {
-        var settings = model.Settings.Current;
-        var shortcut = Hotkey.TryParse(settings.PopupShortcut, out var key) &&
-            model.Shortcuts.GetValueOrDefault(new(HotkeyPurpose.Popup))?.Problem is null ? key.Text : null;
-        var enter = settings.PasteByDefault ? "paste" : "copy";
         var state = model.Kit.ReadSignIn();
         var startStatus = Text(StartupStatus(state), PDFont.Meta, PDColor.SecondaryInk, wrap: true);
         PDToggle? start = null;
@@ -52,8 +51,7 @@ internal static class Welcome
                     Text("You copy a Jira key, a link or a terminal command, then open, search or tidy it by hand. MaccyPlus keeps your clipboard history and does that next step for you.",
                         PDFont.Body, PDColor.SecondaryInk, wrap: true)),
                     left: new Image { Source = PDLook.AppIcon, Width = 56, Height = 56, VerticalAlignment = VerticalAlignment.Top }.Smooth().Margin(0, 0, 12)),
-                Point(PDGlyph.Clipboard, "MaccyPlus lives in the system tray.",
-                    $"Click its icon{(shortcut is null ? "" : $" or press {shortcut}")} to open your history. Type to search, then press Enter to {enter} an item."),
+                Point(PDGlyph.Clipboard, "MaccyPlus lives in the system tray.", OpenText(model)),
                 Point(GuidePages.BoltGlyph, "Actions work on what you copy.",
                     "Right-click an item to open a Jira key, search a link or unwrap a copied command. Rules and per-action shortcuts live in Settings › Actions."),
                 Point("\uE897", "Icon missing?",

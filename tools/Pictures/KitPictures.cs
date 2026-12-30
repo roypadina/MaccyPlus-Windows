@@ -20,11 +20,18 @@ internal static class KitPictures
         var model = sample.Model;
         var app = model.Kit.App with { FeedbackEndpoint = new("https://feedback.example") };
         var failures = 0;
-        for (var index = 0; index < GuidePages.Tour.Count; index++)
+        var tour = GuidePages.Tour(model);
+        for (var index = 0; index < tour.Count; index++)
         {
             var page = index;
-            Draw($"guide-{index}-{GuidePages.Tour[index].Id}", () => Guide(GuidePages.Tour, page), 560, "MaccyPlus Guide", height: 592);
+            Draw($"guide-{index}-{tour[index].Id}", () => Guide(tour, page), 560, "MaccyPlus Guide", height: 592);
         }
+        Draw("guide-0-history-own-keys", () =>
+        {
+            using var own = new Sample(clips: false);
+            own.Model.Settings.Update(s => s with { PopupShortcut = "Ctrl+`", PinShortcut = "Ctrl+Shift+P" });
+            return Guide([.. GuidePages.Tour(own.Model)], 0);
+        }, 560, "MaccyPlus Guide", height: 592);
         Draw("whats-new", () => Guide(GuidePages.News, 0, news: true), 560, "What's New in MaccyPlus", height: 592);
         Draw("welcome", () => Welcome.Body(model, () => { }), Welcome.Width, "Welcome");
         Draw("about", () => AboutWindow.Body(model, () => { }), AboutWindow.Width, "About MaccyPlus");

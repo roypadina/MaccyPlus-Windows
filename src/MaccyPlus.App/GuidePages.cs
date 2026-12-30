@@ -1,5 +1,7 @@
+using System.Collections;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Media.Effects;
 using MaccyPlus.Core;
 using PadinaDesign;
@@ -13,10 +15,10 @@ internal static class GuidePages
     internal const string BoltGlyph = "\uE945";
     private const string PinGlyph = "\uE718", TerminalGlyph = "\uE756";
 
-    public static readonly IReadOnlyList<GuidePage> Tour =
+    private static readonly IReadOnlyList<GuidePage> TourPages =
     [
         Page("history", "Your clipboard, one key away",
-            $"Press {HotkeySpec.DisplayText(HotkeySpec.DefaultPopup)} or click the tray icon, then type to search. Enter copies the item, {HotkeySpec.DisplayText("alt+enter")} pastes it, and {HotkeySpec.DisplayText("alt+p")} pins it to the top.",
+            "",  // HistoryText
             "The history pop-up with a search and a few copied items.", () => History(search: true)),
         Page("actions", "Act on what you copied",
             $"The Actions list beside the history shows what fits the selected item: open it, search for it, send it on. Press {HotkeySpec.DisplayText("ctrl+alt+1")} to {HotkeySpec.DisplayText("ctrl+alt+9")}, or click an action.",
@@ -44,6 +46,53 @@ internal static class GuidePages
             "A short guide walks through the history, actions, rules and shortcuts. Open it any time from the bottom of the history, the right-click menu or About.",
             "The clipboard history pop-up shown in the MaccyPlus Guide.", () => History(search: true)) with { ShowInGuide = "history" },
     ];
+
+    /// <summary>The guide's pages with the user's own keys. The guide asks for a page each time it shows one.</summary>
+    public static IReadOnlyList<GuidePage> Tour(AppModel model) => new LiveTour(model);
+
+    internal static string HistoryText(AppModel model)
+    {
+        var settings = model.Settings.Current;
+        var open = model.PopupKey is { } key ? $"Press {key} or click" : "Click";
+        var (enter, other) = settings.PasteByDefault ? ("pastes", "copies") : ("copies", "pastes");
+        var altEnter = HotkeySpec.DisplayText("alt+enter");
+        var rest = Hotkey.TryParse(settings.PinShortcut, out var pin)
+            ? $"Enter {enter} the item, {altEnter} {other} it, and {pin.Text} pins it to the top."
+            : $"Enter {enter} the item, and {altEnter} {other} it.";
+        return $"{open} the tray icon, then type to search. {rest}";
+    }
+
+    /// <summary>An open guide or Welcome follows a changed setting: both draw their words only once.</summary>
+    internal static void Follow(AppModel model)
+    {
+        Func<AppModel, string>[] texts = [HistoryText, Welcome.OpenText];
+        var shown = texts.Select(text => text(model)).ToArray();
+        model.ShortcutsApplied += () =>
+        {
+            for (var i = 0; i < texts.Length; i++)
+            {
+                var now = texts[i](model);
+                if (now == shown[i]) continue;
+                if (Application.Current?.CheckAccess() == true)
+                    foreach (Window window in Application.Current.Windows) Replace(window, shown[i], now);
+                shown[i] = now;
+            }
+        };
+    }
+
+    internal static void Replace(DependencyObject part, string old, string now)
+    {
+        if (part is TextBlock block && block.Text == old) block.Text = now;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(part); i++) Replace(VisualTreeHelper.GetChild(part, i), old, now);
+    }
+
+    private sealed class LiveTour(AppModel model) : IReadOnlyList<GuidePage>
+    {
+        public int Count => TourPages.Count;
+        public GuidePage this[int index] => index == 0 ? TourPages[0] with { Text = HistoryText(model) } : TourPages[index];
+        public IEnumerator<GuidePage> GetEnumerator() => Enumerable.Range(0, Count).Select(index => this[index]).GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     private static GuidePage Page(string id, string title, string text, string picture, Func<FrameworkElement> art) =>
         new()

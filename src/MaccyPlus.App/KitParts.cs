@@ -38,7 +38,8 @@ internal sealed class KitParts : IDisposable
         if (!preview) FileWindow.Start(store);
         Updater = new(App, store, UpdateWindow.Host(Application.Current, () => model.BusyWith ?? Cards?.Report.BusyWith, model.FinishWork, model.Quit));
         Usage = new(App, store, Build, () => Updater.ForUsageData, KitApps.UninstallKeys, appSettings: () => UsageFacts.Settings(model));
-        Guide = new(App, store, new(GuidePages.Tour, GuidePages.News, () => model.ShowsWindow || model.BusyWith is not null));
+        Guide = new(App, store, new(GuidePages.Tour(model), GuidePages.News, () => model.ShowsWindow || model.BusyWith is not null));
+        GuidePages.Follow(model);
         Guide.OpenedByUser += news =>
         {
             MakeWay();

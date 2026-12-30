@@ -412,6 +412,13 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
 
     public IReadOnlyDictionary<HotkeySlot, ShortcutState> Shortcuts { get; private set; } = new Dictionary<HotkeySlot, ShortcutState>();
 
+    /// <summary>After each change of the settings, the rules or a shortcut's state.</summary>
+    public event Action? ShortcutsApplied;
+
+    /// <summary>The shortcut that opens the history now. Null: none is set, or it does not work.</summary>
+    public string? PopupKey => Hotkey.TryParse(Settings.Current.PopupShortcut, out var key) &&
+        Shortcuts.GetValueOrDefault(new(HotkeyPurpose.Popup))?.Problem is null ? key.Text : null;
+
     /// <summary>While a shortcut is recorded, none of the app's own fire.</summary>
     public void SuspendShortcuts(bool suspended)
     {
@@ -435,6 +442,7 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
                     states[bindings[result.Id].Slot] = new("Another program already uses this shortcut");
         }
         Shortcuts = states;
+        ShortcutsApplied?.Invoke();
     }
 
     private void Pressed(HotkeySlot slot)

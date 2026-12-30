@@ -16,7 +16,6 @@ public readonly record struct Hotkey(uint Modifiers, uint VirtualKey)
 public static class HotkeySpec
 {
     public const uint Alt = 1, Control = 2, Shift = 4, Win = 8;
-    public const string DefaultPopup = "win+alt+c";
 
     private static readonly Dictionary<string, uint> Keys = new(StringComparer.OrdinalIgnoreCase)
     {

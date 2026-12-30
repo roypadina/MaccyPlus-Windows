@@ -1,3 +1,4 @@
+using System.Windows;
 using MaccyPlus.App;
 using PadinaKit;
 using Pictures;
@@ -53,12 +54,44 @@ public sealed class KitPartsTests
     {
         using var sample = new Sample(clips: false);
         Assert.Equal(new[] { "history", "actions", "rules", "shortcuts", "plugins", "agents", "menu" },
-            GuidePages.Tour.Select(page => page.Id));
-        Assert.All(GuidePages.Tour, page => Assert.False(string.IsNullOrWhiteSpace(page.Picture)));
+            GuidePages.Tour(sample.Model).Select(page => page.Id));
+        Assert.All(GuidePages.Tour(sample.Model), page => Assert.False(string.IsNullOrWhiteSpace(page.Picture)));
         var page = Assert.Single(GuidePages.News);
         Assert.Equal("history", page.ShowInGuide);
         var news = Assert.Single(sample.Model.TrayMenu(), entry => entry?.Title == "What's New in MaccyPlus");
         Assert.NotNull(news?.Run);
+    });
+
+    [Fact]
+    public void GuideAndWelcomeNameTheUsersOwnKeys() => Ui.Run(() =>
+    {
+        using var sample = new Sample(clips: false);
+        var tour = GuidePages.Tour(sample.Model);
+        Assert.Equal("Press Win+Alt+C or click the tray icon, then type to search. Enter copies the item, Alt+Enter pastes it, and Alt+P pins it to the top.", tour[0].Text);
+
+        sample.Model.Settings.Update(s => s with { PopupShortcut = "Ctrl+`", PinShortcut = "Ctrl+Shift+P", PasteByDefault = true });
+        Assert.Equal("Press Ctrl+` or click the tray icon, then type to search. Enter pastes the item, Alt+Enter copies it, and Ctrl+Shift+P pins it to the top.", tour[0].Text);
+        Assert.Contains(Welcome.OpenText(sample.Model), Ui.Words(Welcome.Body(sample.Model, () => { })));
+        Assert.Contains("or press Ctrl+` to open", Welcome.OpenText(sample.Model));
+
+        sample.Model.Settings.Update(s => s with { PopupShortcut = null, PinShortcut = null, PasteByDefault = false });
+        Assert.Equal("Click the tray icon, then type to search. Enter copies the item, and Alt+Enter pastes it.", tour[0].Text);
+        Assert.StartsWith("Click its icon to open", Welcome.OpenText(sample.Model));
+    });
+
+    [Fact]
+    public void AnOpenGuideFollowsAChangedShortcut() => Ui.Run(() =>
+    {
+        using var sample = new Sample(clips: false);
+        sample.Model.Kit.Guide.ShowTour();
+        Ui.Pump();
+        var window = Assert.Single(Application.Current.Windows.OfType<Window>(), w => w.Title == "MaccyPlus Guide");
+        Assert.Contains(Ui.Words(window), text => text.StartsWith("Press Win+Alt+C or", StringComparison.Ordinal));
+
+        sample.Model.Settings.Update(s => s with { PopupShortcut = "Ctrl+`" });
+        Ui.Pump();
+        Assert.Contains(Ui.Words(window), text => text.StartsWith("Press Ctrl+` or", StringComparison.Ordinal));
+        Assert.DoesNotContain(Ui.Words(window), text => text.Contains("Win+Alt+C", StringComparison.Ordinal));
     });
 
     [Fact]
