@@ -7,6 +7,7 @@ All notable changes to MaccyPlus for Windows. The format follows [Keep a Changel
 ### Fixed
 
 - After a silent install, no usage data is sent until Welcome has shown its switch, also after an update.
+- Welcome keeps Done and the usage data switch in view on low screens, for example at 150 % on a 1920x1080 display.
 
 ## [2.14.1] - 2026-12-30
 

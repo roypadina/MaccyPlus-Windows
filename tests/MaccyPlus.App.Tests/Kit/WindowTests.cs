@@ -128,6 +128,38 @@ public sealed class WindowTests
     });
 
     [Fact]
+    public void WelcomeKeepsTheUsageSwitchAndDoneInViewOnLowScreens() => Ui.Run(() =>
+    {
+        using var sample = new Sample(clips: false, rules: false, feedbackEndpoint: new("https://relay.invalid/"));
+        // 1920x1080 without the taskbar at 100, 125, 150 and 175 %.
+        foreach (var (screen, room) in new[] { ("100", new Rect(0, 0, 1920, 1032)), ("125", new Rect(0, 0, 1536, 816)),
+                     ("150", new Rect(0, 0, 1280, 672)), ("175", new Rect(0, 0, 1097, 569)) })
+        {
+            PDScreen.MadeUp = room;
+            try
+            {
+                sample.Model.ShowWelcome();
+                var window = Assert.Single(Application.Current.Windows.OfType<PDWindow>(), candidate => candidate.Title == "Welcome");
+                try
+                {
+                    for (var i = 0; i < 4; i++) window.UpdateLayout();
+                    var outer = (ScrollViewer)window.Content;
+                    Assert.True(outer.ScrollableHeight <= 0.5, $"{screen}: the whole window scrolls by {outer.ScrollableHeight}");
+                    var toggle = Assert.Single(Ui.Parts<PDToggle>(window), item =>
+                        Ui.Words(item).Contains("Share anonymous usage data"));
+                    foreach (var part in new FrameworkElement[] { toggle, Ui.Find<PDButton>(window, "Done") })
+                    {
+                        var at = part.TransformToAncestor(outer).TransformBounds(new Rect(part.RenderSize));
+                        Assert.True(at.Top >= 0 && at.Bottom <= outer.ActualHeight + 0.5, $"{screen}: {at} in {outer.ActualHeight}");
+                    }
+                }
+                finally { window.Close(); }
+            }
+            finally { PDScreen.MadeUp = null; }
+        }
+    });
+
+    [Fact]
     public void AStartThatCountsAsRanBeforeSendsNothingUntilWelcomeWasShown() => Ui.Run(() =>
     {
         using var sample = new Sample(clips: false, rules: false, feedbackEndpoint: new("https://relay.invalid/"));
