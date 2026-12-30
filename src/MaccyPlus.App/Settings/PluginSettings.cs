@@ -5,6 +5,7 @@ using System.Windows.Shapes;
 using MaccyPlus.Core;
 using Microsoft.Win32;
 using PadinaDesign;
+using PadinaKit;
 using static PadinaDesign.PD;
 
 namespace MaccyPlus.App.Settings;
@@ -354,7 +355,7 @@ internal sealed partial class SettingsPages
     {
         if (owner is null) return;
         var dialog = new OpenFolderDialog { Title = "Choose a local plugin folder" };
-        if (dialog.ShowDialog(owner) == true)
+        if (FileWindow.Show(dialog, owner))
             Try(() => model.Plugins.AddFolder(dialog.FolderName), "The local folder could not be added.");
     }
 }

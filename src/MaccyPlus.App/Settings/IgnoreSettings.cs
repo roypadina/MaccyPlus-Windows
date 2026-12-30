@@ -10,6 +10,7 @@ using MaccyPlus.App.Platform;
 using MaccyPlus.Core;
 using Microsoft.Win32;
 using PadinaDesign;
+using PadinaKit;
 using static PadinaDesign.PD;
 
 namespace MaccyPlus.App.Settings;
@@ -142,8 +143,9 @@ internal sealed partial class SettingsPages
         var browse = Small("Browse…", () =>
         {
             if (owner is null) return;
-            var dialog = new OpenFileDialog { Title = "Choose a program", Filter = "Programs (*.exe)|*.exe", CheckFileExists = true };
-            if (dialog.ShowDialog(owner) == true)
+            var dialog = new OpenFileDialog { Title = "Choose a program", Filter = "Programs (*.exe)|*.exe", CheckFileExists = true,
+                InitialDirectory = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) };
+            if (FileWindow.Show(dialog, owner))
             {
                 choose(allowAppId ? dialog.FileName : Path.GetFileName(dialog.FileName));
                 close();
