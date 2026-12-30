@@ -268,6 +268,11 @@ try {
     Check 'A clip is put on the clipboard from the command line' ($LASTEXITCODE -eq 0 -and [Windows.Forms.Clipboard]::GetText() -ceq 'Auto from the command line')
     Wait-Quiet 3
     Check 'Private copies and the app''s own writes are not sent' ($got.Count -eq 0)
+    Send-Keys $win, $alt, $c
+    if (Wait-For $popupHasKeys 5) { Send-Keys $down; Send-Keys $enter }
+    Check 'An older clip is picked while such a rule is on' (Wait-For { [Windows.Forms.Clipboard]::GetText() -ceq 'Auto sample' } 5)
+    Wait-Quiet 3
+    Check 'It is not sent again' ($got.Count -eq 0)
 
     Stop-Own 'The app quits when asked'
     & $cli history list 2>$null | Out-Null

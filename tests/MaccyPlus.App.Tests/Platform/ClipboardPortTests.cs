@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using MaccyPlus.App.Platform;
 using MaccyPlus.Core;
@@ -39,6 +41,15 @@ public sealed class ClipboardPortTests
                             keepLocal: false, onlyIf: unchecked(sequence - 1)));
                         var values = await port.Read(marks, new HashSet<ClipFormat> { ClipFormat.Text });
                         Assert.Equal("Invented clipboard clip", System.Text.Encoding.UTF8.GetString(Assert.Single(values!).Data()!));
+
+                        AddFormatAsAnotherProgram();
+                        Assert.NotEqual(sequence, port.Sequence);
+                        marks = Assert.IsType<ClipboardMarks>(await port.Marks());
+                        Assert.Equal(OwnWrite.Picked, marks.Own);
+
+                        System.Windows.Clipboard.SetText("Invented copy from another program");
+                        marks = Assert.IsType<ClipboardMarks>(await port.Marks());
+                        Assert.Equal(OwnWrite.None, marks.Own);
                     }
                     finally { await port.Clear(); }
                     completion.SetResult();
@@ -52,4 +63,18 @@ public sealed class ClipboardPortTests
         thread.Start();
         await completion.Task.WaitAsync(TimeSpan.FromSeconds(15));
     }
+
+    private static void AddFormatAsAnotherProgram()
+    {
+        using var window = new HwndSource(new HwndSourceParameters("Other program") { WindowStyle = 0 });
+        Assert.True(OpenClipboard(window.Handle));
+        try { Assert.NotEqual(0, SetClipboardData(RegisterClipboardFormat("Invented extra format"), GlobalAlloc(0x0042, 4))); }
+        finally { CloseClipboard(); }
+    }
+
+    [DllImport("user32.dll")] private static extern bool OpenClipboard(nint window);
+    [DllImport("user32.dll")] private static extern bool CloseClipboard();
+    [DllImport("user32.dll")] private static extern nint SetClipboardData(uint format, nint memory);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterClipboardFormat(string name);
+    [DllImport("kernel32.dll")] private static extern nint GlobalAlloc(uint flags, nuint bytes);
 }

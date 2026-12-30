@@ -19,7 +19,7 @@ Click the MaccyPlus tray icon by the clock, or press **Win+Alt+C**. If the icon 
 | Alt+Shift+Enter or Alt+Shift+click | Paste as plain text when text is available |
 | Ctrl+Space | Show or hide the preview |
 | Alt+P | Pin or unpin the chosen item |
-| Alt+Delete | Delete the chosen item |
+| Alt+Backspace | Delete the chosen item |
 | Ctrl+Alt+Backspace | Clear unpinned items |
 | Ctrl+Alt+Shift+Backspace | Clear all items, including pins |
 | Ctrl+Alt+1 through Ctrl+Alt+9 | Run the numbered action on the chosen item |

@@ -289,8 +289,9 @@ public sealed class ClipboardPort : IClipboardPort, IDisposable
         var canInclude = Mark(history);
         var canUpload = Mark(cloud);
         var sequence = Sequence;
-        var own = lastWrite is { } stamp && stamp.Identity == CopyIdentity && GetClipboardOwner() == listener.Handle
-            ? stamp : null;
+        // The number alone is no proof of a new copy: a program can add a format to our clip without emptying it.
+        // Emptying takes the ownership from our window.
+        var own = GetClipboardOwner() == listener.Handle ? lastWrite : null;
         return new(sequence, formats, null, null, null, excluded, viewerIgnore, canInclude, canUpload, own?.Kind ?? OwnWrite.None)
         {
             PickedClipId = own?.PickedClipId,
