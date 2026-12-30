@@ -6,7 +6,7 @@ pin `external/maccyplus` has passed one. States: `to do`, `done` and the commit 
 
 | What | Mac | Date | State |
 |---|---|---|---|
-| Anonymous usage data switch in Welcome | – | 2026-12-30 | done `9f8f067` |
+| Anonymous usage data switch in Welcome | `66c8272` | 2026-12-30 | done `9f8f067` |
 | MaccyPlus title in clipboard history | – | 2026-12-30 | done `9f8f067` |
 | The rule action that runs an Apple Shortcut; Windows runs PowerShell commands, each approved on this PC | – | 2026-12-30 | not for Windows: PowerShell commands do this job; an imported action is kept and shown as unavailable |
 | Choice of the menu bar icon and hiding it | – | 2026-12-30 | not for Windows: Windows itself shows or hides icons in the taskbar |

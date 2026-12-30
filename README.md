@@ -1,13 +1,23 @@
 # MaccyPlus for Windows
 
-**In development. There is no download yet.**
-
 MaccyPlus keeps a searchable clipboard history for Windows. It remembers text, pictures and copied files. Pin items you use often, give a clip a label or note, and find it again by typing. Rules can open a copied link, look up a ticket, tidy a terminal command or send a clip to your phone.
 
 This is the Windows version of [MaccyPlus for Mac](https://github.com/roypadina/maccyplus), an independent fork of [Maccy](https://github.com/p0deje/Maccy). It is not affiliated with or endorsed by Maccy or its author. The Windows setup targets Windows 11 on x64-compatible PCs.
 
-The installer is unsigned for now. Windows may show “Windows protected your PC,”
-and Smart App Control may block it.
+## Install
+
+Download [**MaccyPlus-Setup.exe**](https://github.com/roypadina/MaccyPlus-Windows/releases/latest/download/MaccyPlus-Setup.exe) and run it. What is new is in the [release notes](https://github.com/roypadina/MaccyPlus-Windows/releases/latest).
+Setup installs for your Windows account and needs no administrator rights.
+
+This is a beta and the setup file is not signed yet. Windows may show “Windows protected your PC”. If you trust the
+download, choose **More info**, then **Run anyway**. Smart App Control can block the app completely. The SHA-256 of the
+file is in the release notes, and the source code is public. To check the download, run this in PowerShell and compare:
+
+```powershell
+(Get-FileHash "$HOME\Downloads\MaccyPlus-Setup.exe").Hash.ToLower()
+```
+
+To remove MaccyPlus, go to **Windows Settings → Apps → Installed apps → MaccyPlus → Uninstall**. The uninstaller asks whether to delete your history and settings too.
 
 ## Clipboard history
 
@@ -113,6 +123,10 @@ dotnet run --project tools/Pictures --no-build -- pictures
 ```
 
 The Core tests also run on macOS. See [Contributing](CONTRIBUTING.md) for the project layout and [the Windows test plan](docs/TESTPLAN.md) for the PC checks.
+
+## Support
+
+[Support the project on Ko-fi](https://ko-fi.com/roypadina).
 
 ## License
 
