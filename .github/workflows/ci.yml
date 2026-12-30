@@ -57,6 +57,14 @@ jobs:
           dotnet test tests/MaccyPlus.App.Tests -c Release --no-build --filter "FullyQualifiedName~SetupTests|FullyQualifiedName~ThePackagedHost|FullyQualifiedName~AnOversizedFrame"
           exit $LASTEXITCODE
 
+      - name: The desktop check refuses on a computer someone works on
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File tests/EndToEnd/refusal.ps1
+          exit $LASTEXITCODE
+
       - name: The real app on a desktop, from a copy to ntfy
         if: ${{ !cancelled() }}
         timeout-minutes: 5

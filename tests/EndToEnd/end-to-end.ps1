@@ -3,15 +3,19 @@ Runs the real app like a user would, on a Windows desktop: copy, press the short
 open the pop-up and paste with the keyboard. For CI and for a test PC (Windows PowerShell 5.1 or 7).
 It takes the keyboard for about a minute, uses invented text only, never prints what was on the clipboard before, and puts it back.
 It does not start when it cannot save the whole clipboard first; with -DropClipboard it empties the clipboard at the end instead.
+It starts only on Windows, and outside CI only with -OutsideCi: use that on a test PC, never on a computer someone works on.
 It refuses to run beside existing MaccyPlus data and removes the data it made. Exit code 0: all checks passed.
 #>
 param(
     [Parameter(Mandatory)][string]$Program,  # the folder with MaccyPlus.exe
     [string]$Shots,                          # a folder for pictures of the screen; leave it out on a PC someone uses
-    [switch]$DropClipboard
+    [switch]$DropClipboard,
+    [switch]$OutsideCi                       # this is a test PC
 )
 
 $ErrorActionPreference = 'Stop'
+if ($env:OS -ne 'Windows_NT') { throw 'Refused: this check runs on Windows only.' }
+if ($env:CI -ne 'true' -and !$OutsideCi) { throw 'Refused: this check takes over the desktop. On a test PC, add -OutsideCi.' }
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Run this with -STA.' }
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false  # what the command writes
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -231,6 +235,7 @@ try {
 
     # What an agent's shell does, with the lines of the maccyplus-clipboard skill.
     $env:CLAUDE_CODE_SESSION_ID = 'sample-1234567890'
+    $env:MACCYPLUS_CHECK = '1'  # agent.ps1 and agent.sh refuse without it
     $agentText = "SELECT `"$hebrew`"`nFROM orders WHERE note = `"open`";"
     $shells = [ordered]@{ 'Windows PowerShell' = { powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot/agent.ps1" } }
     if (Get-Command pwsh -ErrorAction SilentlyContinue) { $shells['PowerShell 7'] = { pwsh -NoProfile -File "$PSScriptRoot/agent.ps1" } }
@@ -300,6 +305,7 @@ try {
         Check 'Its test data is gone' (!(Test-Path -LiteralPath $data))
     } finally {
         if ($before) { Set-Copy $before } else { [Windows.Forms.Clipboard]::Clear() }
+        $env:MACCYPLUS_CHECK = $null
         Remove-Item -LiteralPath $ruleFile -Force
         $listener.Stop(); $listener.Close(); $server.Dispose()
     }
