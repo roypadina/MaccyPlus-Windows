@@ -18,5 +18,5 @@ pin `external/maccyplus` has passed one. States: `to do`, `done` and the commit 
 | A typed report (bug or feature request) is back after a quit, an update or a crash | `c28ca8e` | 2026-12-30 | done `337d799` |
 | Tests of the history header and pictures from CI | `7d659bf`, `93c3e3d` | 2026-12-30 | not for Windows: tests of the Mac app's own code |
 | Version number, release texts, update feed and the README of 2.14.1 | `91d7673`, `254b8f4`, `effe766`, `20ee3ef` | 2026-12-30 | not for Windows: the Mac app's own |
-| Settings say when the pop-up about a new version comes (when it is out, once a week, never); a found version always shows in the menu and Settings, with the changes of every missed version; the update pop-up can be moved | `7f394a7`, `fd334d3`, `9411289`, `a50762b` | 2026-12-31 | to do |
-| Version number, release texts and an older changelog cleaned up for 2.15.0 | `a27bc5b`, `02edb9a` | 2026-12-31 | not for Windows: the Mac app's own |
+| Settings say when the pop-up about a new version comes (when it is out, once a week, never); a found version always shows in the menu and Settings, with the changes of every missed version; the update pop-up can be moved | `7f394a7`, `fd334d3`, `9411289`, `a50762b`, `a409c61` | 2026-12-31 | to do |
+| Version number, release texts and an older changelog cleaned up for 2.15.0 | `a27bc5b`, `02edb9a`, `f7fba43` | 2026-12-31 | not for Windows: the Mac app's own |
