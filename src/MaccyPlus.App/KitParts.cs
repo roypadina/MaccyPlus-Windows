@@ -18,6 +18,7 @@ internal sealed class KitParts : IDisposable
     public const string SupporterNote = "Tipped on Ko-fi? Add your Ko-fi name and your request goes to the front of my queue.";
     private static readonly Uri TipAddress = new("https://ko-fi.com/roypadina");
     internal const int Build = 1;
+    internal static string Changelog { get; } = ReadChangelog();
     private const string Installed = "installedAt", Picks = "picks", Actions = "actions", Welcome = "didShowWelcome", OnPath = "pathFolder";
 
     private readonly AppModel model;
@@ -34,13 +35,15 @@ internal sealed class KitParts : IDisposable
         this.model = model;
         this.preview = preview;
         App = pictureApp ?? KitApp.From(typeof(KitParts).Assembly, "MaccyPlus", Slug, Repository, model.DataFolder);
-        store = preview && App.FeedbackEndpoint is null ? new KitStore(null) : KitStore.For(App);
+        store = preview && App.FeedbackEndpoint is null && App.UpdateFeed is null ? new KitStore(null) : KitStore.For(App);
         if (!preview) FileWindow.Start(store);
-        Updater = new(App, store, UpdateWindow.Host(Application.Current, () => model.BusyWith ?? Cards?.Report.BusyWith, model.FinishWork, model.Quit));
+        Updater = new(App, store, UpdateWindow.Host(Application.Current, () => model.UpdateBusyWith ?? Cards?.Report.BusyWith,
+            model.FinishWork, model.Quit));
         Usage = new(App, store, Build, () => Updater.ForUsageData, KitApps.UninstallKeys, appSettings: () => UsageFacts.Settings(model));
         // Only Welcome releases it: a silent install that was updated "ran before" and never showed the switch.
         Usage.AwaitingWelcome = !WelcomeShown;
-        Guide = new(App, store, new(GuidePages.Tour(model), GuidePages.News, () => model.ShowsWindow || model.BusyWith is not null));
+        Guide = new(App, store, new(GuidePages.Tour(model), GuidePages.News,
+            () => model.ShowsWindow || model.BusyWith is not null, Changelog: Changelog));
         GuidePages.Follow(model);
         Guide.OpenedByUser += news =>
         {
@@ -66,6 +69,14 @@ internal sealed class KitParts : IDisposable
     public ContactCards Cards { get; }
     public bool WelcomeShown => store.Flag(Welcome) == true;
     public void MarkWelcomeShown() => store.Set(Welcome, true);
+
+    private static string ReadChangelog()
+    {
+        using var stream = typeof(KitParts).Assembly.GetManifestResourceStream("MaccyPlus.CHANGELOG.md")
+            ?? throw new InvalidOperationException("The guide's changelog resource is missing.");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
 
     internal SignInState ReadSignIn()
     {

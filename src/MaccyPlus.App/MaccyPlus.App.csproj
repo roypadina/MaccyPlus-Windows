@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\MaccyPlus.ico" LogicalName="MaccyPlus.ico" />
+    <EmbeddedResource Include="..\..\CHANGELOG.md" LogicalName="MaccyPlus.CHANGELOG.md" />
   </ItemGroup>
 
   <Import Project="..\..\external\PadinaDesignSystem\windows\PadinaKit.targets" />

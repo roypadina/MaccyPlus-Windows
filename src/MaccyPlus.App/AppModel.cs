@@ -109,10 +109,13 @@ internal sealed class AppModel : IDisposable, IHistoryCommands
     public event Action? Changed;
 
     public bool IsEnding { get; private set; }
-    public bool ShowsWindow => popup?.IsVisible == true || Application.Current.Windows.OfType<Window>().Any(w => w.IsVisible);
+    private bool HistoryIsOpen => popup?.IsVisible == true;
+    public bool ShowsWindow => HistoryIsOpen || Application.Current.Windows.OfType<Window>().Any(w => w.IsVisible);
 
     /// <summary>What an update has to wait for, in words the user reads.</summary>
     public string? BusyWith => running.Count > 0 ? "an action is still running" : pasting > 0 ? "a paste is still running" : SettingsWindow.BusyWith ?? ItemEditorWindow.BusyWith;
+
+    internal string? UpdateBusyWith => HistoryIsOpen ? "the clipboard history is open" : BusyWith;
 
     public bool RecordingPaused => Settings.Broken || Settings.Current.IgnoreEvents;
 

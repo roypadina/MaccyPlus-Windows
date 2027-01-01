@@ -148,12 +148,12 @@ public sealed class SettingsPagesTests
     {
         Ui.Run(() =>
         {
-            using var sample = new Sample(clips: false, rules: false);
+            using var sample = new Sample(clips: false, rules: false, offeredUpdate: "2.15.0");
             sample.Model.Settings.Update(s => s with { PopupPosition = PopupPosition.LastPosition, ShowFooter = false });
             using var settings = new SettingsPages(sample.Model, pictureRelease: true);
             using var view = new HiddenView(settings.Pages, 1010, 870);
             var guide = Ui.Find<PDButton>(settings.Pages, "MaccyPlus Guide");
-            var update = Ui.Find<CheckBox>(settings.Pages, "Check for updates automatically");
+            var update = Ui.Find<CheckBox>(settings.Pages, "Check for new versions every day");
             var install = Ui.Find<CheckBox>(settings.Pages, "Install updates automatically");
             var share = Ui.Find<CheckBox>(settings.Pages, "Share anonymous usage data");
             Assert.True(guide.ActualWidth < 150);
@@ -178,6 +178,35 @@ public sealed class SettingsPagesTests
             Assert.False(warning.IsVisible);
         });
     }
+
+    [Fact]
+    public void UpdateChoiceAndOfferFollowTheUpdater() => Ui.Run(() =>
+    {
+        using var sample = new Sample(clips: false, rules: false, offeredUpdate: "2.15.0");
+        using var settings = new SettingsPages(sample.Model);
+        using var view = new HiddenView(settings.Pages, 1010, 870);
+        var group = Assert.Single(Ui.Parts<PDGroup>(settings.Pages), item => item.Title == "Updates");
+        const string daily = "Check for new versions every day", popUp = "Pop-up about a new version";
+        FrameworkElement[] rows =
+        [
+            Ui.Find<PDButton>(group, "What's New and Install…"), Ui.Find<CheckBox>(group, daily),
+            Ui.Find<ComboBox>(group, popUp), Ui.Find<CheckBox>(group, "Install updates automatically"),
+            Ui.Find<PDButton>(group, "All Versions…"), Ui.Find<PDButton>(group, "Check for Updates…")
+        ];
+        Assert.True(rows.Zip(rows.Skip(1)).All(pair =>
+            pair.First.TranslatePoint(new Point(), group).Y < pair.Second.TranslatePoint(new Point(), group).Y));
+        Assert.Contains("Version 2.15.0 is ready", Ui.Words(group));
+        Assert.Contains("A new version always shows in the tray menu and here.", Ui.Words(group));
+
+        Ui.Select(group, popUp, "Never");
+        Assert.Equal(PadinaKit.UpdatePopUp.Never, sample.Model.Kit.Updater.PopUp);
+        Ui.Find<CheckBox>(group, daily).IsChecked = false;
+        Ui.Pump();
+        Assert.False(Ui.Find<ComboBox>(group, popUp).IsEnabled);
+        Assert.Contains("The app looks for a new version only when you ask it to.", Ui.Words(group));
+        Assert.Contains("Version 2.15.0 is ready", Ui.Words(group));
+        Assert.Equal("Install Update 2.15.0…", sample.Model.Kit.UpdateEntry().Title);
+    });
 
     [Fact]
     public void ActionFieldsFitAndImportedShortcutsStayUnavailable()

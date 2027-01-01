@@ -26,7 +26,7 @@ internal static class SettingsPictures
             if (only.Count > 0 && !only.Contains(scene.Name)) continue;
             try
             {
-                using var sample = new Sample();
+                using var sample = new Sample(offeredUpdate: scene.Page == "General" ? "2.15.0" : null);
                 using var view = scene.View(sample, out var body);
                 PDPicture.Save(body, Path.Combine(folder, $"{scene.Name}-{theme}.png"),
                     scene.Width, scene.Height, scale, scene.Title, rounded: true);

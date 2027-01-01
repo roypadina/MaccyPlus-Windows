@@ -16,6 +16,8 @@
     <ProjectReference Include="..\..\src\MaccyPlus.App\MaccyPlus.App.csproj" />
     <Compile Include="..\..\tools\Pictures\Sample.cs" Link="Sample.cs" />
     <Compile Include="..\..\tools\Pictures\SettingsPictures.cs" Link="SettingsPictures.cs" />
+    <Compile Include="..\..\external\PadinaDesignSystem\windows\Tests\Core\Updates\LocalFeed.cs" Link="Kit\LocalFeed.cs" />
+    <Using Include="System.IO" />
     <Using Include="Xunit" />
   </ItemGroup>
 

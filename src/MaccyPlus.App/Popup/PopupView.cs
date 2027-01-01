@@ -246,6 +246,7 @@ internal sealed partial class PopupView : Border
         UpdateHeader();
         UpdateBanner();
         if (footer.Content is null) BuildFooter();
+        else ShowUpdateEntry();
         footer.Visibility = Settings.ShowFooter ? Visibility.Visible : Visibility.Collapsed;
         PaintSelection(scroll: reset || deleting || first?.Id == state.Lead, refreshPreview: true);
         LayoutChanged?.Invoke();
@@ -328,6 +329,14 @@ internal sealed partial class PopupView : Border
             Content = lines,
             Template = new ControlTemplate(typeof(GroupBox)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) },
         }.Named("History commands");
+    }
+
+    // The footer is built once, and a version can be found, skipped or withdrawn later.
+    private void ShowUpdateEntry()
+    {
+        var (button, title, _) = footerRows[footerIds[2]];
+        title.Text = model.Kit.UpdateEntry().Title;
+        button.Named(title.Text);
     }
 
     private static bool ShowsClearAll(ItemModifiers modifiers) =>

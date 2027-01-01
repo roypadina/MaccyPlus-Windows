@@ -26,6 +26,7 @@ internal sealed partial class SettingsPages
         note.Unloaded += (_, _) => { if (ReferenceEquals(modifierNote, note)) modifierNote = null; };
         return new(
             GeneralOptions(),
+            UpdateSettings.Group(model.Kit.Updater),
             new PDGroup("",
                 Shortcut("Open", s.PopupShortcut, value => Set(x => x with { PopupShortcut = value }), new(HotkeyPurpose.Popup),
                     "Press again while holding the modifiers to select the next item. Release the modifiers to confirm."),
@@ -47,14 +48,7 @@ internal sealed partial class SettingsPages
 
     private PDGroup GeneralOptions()
     {
-        var updater = model.Kit.Updater;
         var usage = model.Kit.Usage;
-        var release = pictureRelease || updater.State.Status != UpdateStatus.Off;
-        var check = Check("Check for updates automatically", updater.CheckAutomatically,
-            on => { if (!pictureRelease) updater.CheckAutomatically = on; });
-        var install = Check("Install updates automatically", updater.InstallAutomatically,
-            on => { if (!pictureRelease) updater.InstallAutomatically = on; });
-        check.IsEnabled = install.IsEnabled = release;
         var guide = Small("MaccyPlus Guide", () => { if (owner is not null) model.Kit.Guide.ShowTour(); },
             "A short tour of the history, actions, rules and shortcuts");
         guide.HorizontalAlignment = HorizontalAlignment.Left;
@@ -65,9 +59,6 @@ internal sealed partial class SettingsPages
         report.HorizontalAlignment = HorizontalAlignment.Left;
         return new PDGroup("",
             StartWithWindows(),
-            ToggleRow("Check for updates automatically", check),
-            ToggleRow("Install updates automatically", install),
-            release ? null : Note("Updates are off in this build."),
             new PDBlock(guide) { Padding = new Thickness(16, 4, 16, 4) },
             V(0, ToggleRow("Share anonymous usage data", share),
                 Words(usage.Explanation("Never what you copied, rule or plugin names, or the apps you use or ignore."),

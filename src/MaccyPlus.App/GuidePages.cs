@@ -36,8 +36,8 @@ internal static class GuidePages
             "Scripts and AI agents can add, label and read history items with the MaccyPlus history command, so a value they made is waiting at the top of your history.",
             "PowerShell adding a labelled item to history.", Agents),
         Page("menu", "Right-click for the rest",
-            "Right-click the tray icon for Check for Updates, Settings, About, Report a Bug, Request a Feature, this guide and What's New. Alt-click the icon to pause recording copies.",
-            "The MaccyPlus tray icon and its right-click menu.", Menu)
+            "Right-click the tray icon for updates, Settings, About, Report a Bug, Request a Feature, this guide and What's New. Alt-click the icon to pause recording copies. Drag an update pop-up to move it.",
+            "The MaccyPlus tray icon and its right-click menu.", () => Menu("Check for Updates…"))
     ];
 
     public static readonly IReadOnlyList<GuidePage> News =
@@ -45,6 +45,9 @@ internal static class GuidePages
         Page("guide", "New: the MaccyPlus Guide",
             "A short guide walks through the history, actions, rules and shortcuts. Open it any time from the bottom of the history, the right-click menu or About.",
             "The clipboard history pop-up shown in the MaccyPlus Guide.", () => History(search: true)) with { ShowInGuide = "history" },
+        Page("update-notices", "Choose when updates appear",
+            "Choose when updates appear in Settings › General. Drag the pop-up to move it. Use Later for a reminder.",
+            "The MaccyPlus tray menu with an update ready to install.", () => Menu("Install Update 2.15.0…")) with { Introduced = "NEXT" },
     ];
 
     /// <summary>The guide's pages with the user's own keys. The guide asks for a page each time it shows one.</summary>
@@ -164,7 +167,7 @@ internal static class GuidePages
             "PS> & $bin history add --text 'SELECT 1;' `\n    --label orders-debug --note 'Test database'\n\nPS> & $bin history list --label orders-debug",
             PDFont.Code, wrap: true)).Margin(6));
 
-    private static FrameworkElement Menu()
+    private static FrameworkElement Menu(string update)
     {
         var tray = Box(H(8, Icon(PDGlyph.Up, 12),
             new Image { Source = PDLook.AppIcon, Width = 18, Height = 18 }.Smooth(),
@@ -174,7 +177,7 @@ internal static class GuidePages
             Row(null, "Open History"),
             Row(null, "Turn Off Recording"),
             MenuDivider(),
-            Row(null, "Check for Updates…"),
+            Row(null, update),
             MenuDivider(),
             Row(null, "Settings…", "ctrl+,"),
             Row(null, "About MaccyPlus"),

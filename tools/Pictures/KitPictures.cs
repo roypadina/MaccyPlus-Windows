@@ -32,7 +32,10 @@ internal static class KitPictures
             own.Model.Settings.Update(s => s with { PopupShortcut = "Ctrl+`", PinShortcut = "Ctrl+Shift+P" });
             return Guide([.. GuidePages.Tour(own.Model)], 0);
         }, 560, "MaccyPlus Guide", height: 592);
-        Draw("whats-new", () => Guide(GuidePages.News, 0, news: true), 560, "What's New in MaccyPlus", height: 592);
+        var news = GuidePages.News.Single(page => page.Id == "guide");
+        var updateNews = GuidePages.News.Single(page => page.Id == "update-notices");
+        Draw("whats-new", () => Guide([news], 0, news: true), 560, "What's New in MaccyPlus", height: 592);
+        Draw("whats-new-update-notices", () => Guide([updateNews], 0, news: true), 560, "What's New in MaccyPlus", height: 592);
         Draw("welcome", () =>
         {
             using var welcome = new Sample(clips: false, rules: false, feedbackEndpoint: new("https://relay.invalid/"));
@@ -41,6 +44,7 @@ internal static class KitPictures
         Draw("about", () => AboutWindow.Body(model, () => { }), AboutWindow.Width, "About MaccyPlus");
         Draw("update", () => View(typeof(UpdateWindow), "Content", model.Kit.Updater,
             new UpdateState(UpdateStatus.Available, "2.14.1", "Improved searching by label."), (Action)(() => { })), 560, "MaccyPlus");
+        Draw("update-notice", UpdateNotice, 420);
         Draw("report-bug", () => Report(model, app, FeedbackKind.Bug), 540, "MaccyPlus Feedback");
         Draw("request-feature", () => Report(model, app, FeedbackKind.Feature), 540, "MaccyPlus Feedback");
         Draw("usage-report", () => View(typeof(UsageSettings), "Body", UsageReport(model), (Action)(() => { })),
@@ -76,7 +80,7 @@ internal static class KitPictures
                 [news ? GuideSchedule.Badge(pages[i], "0").Text : null, null], null), i);
         var view = assembly.GetType("PadinaKit.GuideView", throwOnError: true)!;
         return (FrameworkElement)Activator.CreateInstance(view, Any, null,
-            ["MaccyPlus", pages, labels, index, news, (Action)(() => { }), (Action<string>)(_ => { })], null)!;
+            ["MaccyPlus", pages, labels, index, news, (Action)(() => { }), (Action<string>)(_ => { }), null], null)!;
     }
 
     private static FrameworkElement Report(AppModel model, KitApp app, FeedbackKind kind)
@@ -92,7 +96,7 @@ internal static class KitPictures
     {
         var settings = new Dictionary<string, string>(UsageFacts.Settings(model))
         {
-            ["installSource"] = "direct", ["updateChecks"] = "true", ["autoInstall"] = "false", ["skippedVersion"] = "false",
+            ["installSource"] = "direct", ["updateChecks"] = "rightAway", ["autoInstall"] = "false", ["skippedVersion"] = "false",
         };
         return JsonSerializer.Serialize(new
         {
@@ -103,8 +107,18 @@ internal static class KitPictures
         }, new JsonSerializerOptions { WriteIndented = true });
     }
 
+    private static FrameworkElement UpdateNotice()
+    {
+        var type = typeof(UpdateWindow).Assembly.GetType("PadinaKit.UpdateNotice", throwOnError: true)!;
+        var content = Call<PDPopupContent>(type, "Content", "MaccyPlus", "2.15.0", 3, false,
+            (Action)(() => { }), (Action)(() => { }), (Action<TimeSpan>)(_ => { }));
+        return PDPopup.MakeContent(content);
+    }
+
     // The kit's view factories are internal. Use the same views as the app without showing their windows.
-    private static FrameworkElement View(Type type, string name, params object[] args) =>
-        (FrameworkElement)type.GetMethods(Any).Single(method => method.IsStatic && method.Name == name &&
+    private static FrameworkElement View(Type type, string name, params object[] args) => Call<FrameworkElement>(type, name, args);
+
+    private static T Call<T>(Type type, string name, params object[] args) =>
+        (T)type.GetMethods(Any).Single(method => method.IsStatic && method.Name == name &&
             method.GetParameters().Length == args.Length).Invoke(null, args)!;
 }

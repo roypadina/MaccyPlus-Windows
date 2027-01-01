@@ -56,8 +56,13 @@ public sealed class KitPartsTests
         Assert.Equal(new[] { "history", "actions", "rules", "shortcuts", "plugins", "agents", "menu" },
             GuidePages.Tour(sample.Model).Select(page => page.Id));
         Assert.All(GuidePages.Tour(sample.Model), page => Assert.False(string.IsNullOrWhiteSpace(page.Picture)));
-        var page = Assert.Single(GuidePages.News);
-        Assert.Equal("history", page.ShowInGuide);
+        var adoption = Assert.Single(GuidePages.News, page => page.Id == "guide");
+        Assert.Equal("history", adoption.ShowInGuide);
+        var updates = Assert.Single(GuidePages.News, page => page.Id == "update-notices");
+        Assert.Equal("NEXT", updates.Introduced);
+        Assert.Contains("Drag the pop-up to move it. Use Later for a reminder.", updates.Text);
+        Assert.Empty(GuideRules.Check(GuidePages.Tour(sample.Model), GuidePages.News));
+        Assert.Contains("## [2.14.1]", KitParts.Changelog);
         var news = Assert.Single(sample.Model.TrayMenu(), entry => entry?.Title == "What's New in MaccyPlus");
         Assert.NotNull(news?.Run);
     });

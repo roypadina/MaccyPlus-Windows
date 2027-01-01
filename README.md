@@ -41,6 +41,10 @@ Click the MaccyPlus tray icon by the clock, or press **Win+Alt+C**. If the icon 
 
 Settings lets you change the shortcuts and choose whether Enter copies or pastes. If Windows refuses to paste into a window running as administrator, paste there yourself.
 
+## Updating
+
+In **Settings › General › Updates**, choose **When it is out**, **Once a week** or **Never** for the pop-up. A new version always shows in Settings and the tray menu, and the update window shows the changes of every version you missed. Drag the update pop-up to move it, or choose **Later** for a reminder.
+
 ## Actions and rules
 
 In **Settings › Actions**, give a rule one or more conditions and an ordered list of actions. Match all or any conditions, such as a URL, an email address, a file path, a text pattern or the app that copied it. The first action is the default. The Actions list shows actions for the selected history item. Global action shortcuts work on the latest copy, and a rule can run its default action when you copy a matching value.

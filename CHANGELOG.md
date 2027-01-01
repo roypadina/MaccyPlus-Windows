@@ -4,6 +4,11 @@ All notable changes to MaccyPlus for Windows. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+
+- Choose when a pop-up tells you about a new version: when it is out, once a week or never. The tray menu and Settings always show it, with the changes of every version you missed.
+- Move update pop-ups or ask to be reminded later.
+
 ### Fixed
 
 - After a silent install, no usage data is sent until Welcome has shown its switch, also after an update.
