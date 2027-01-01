@@ -35,7 +35,7 @@ public sealed class KitPartsTests
     }
 
     [Fact]
-    public void ModelSnapshotReportsOnlyBucketsAndDoesNotReadWindowsStartupInPreview()
+    public void ModelSnapshotReportsOnlyBucketsAndDoesNotReadWindowsStartupInPreview() => Ui.Run(() =>
     {
         using var sample = new Sample(clips: false);
 
@@ -47,7 +47,7 @@ public sealed class KitPartsTests
         Assert.Equal("false", settings["launchAtLogin"]);
         Assert.Equal("default", settings["popupShortcut"]);
         Assert.DoesNotContain(settings.Values, value => value.Contains("sam-notes", StringComparison.Ordinal));
-    }
+    });
 
     [Fact]
     public void TourHasSevenPagesAndTrayOffersTheReleasedNews() => Ui.Run(() =>
