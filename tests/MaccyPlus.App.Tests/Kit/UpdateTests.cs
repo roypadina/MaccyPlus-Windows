@@ -15,12 +15,12 @@ public sealed class UpdateTests
     public async Task HistoryReportsBusyAndTrayStillOpensTheOfferedUpdate()
     {
         await using var feed = new LocalFeed();
-        var setup = feed.At(new Uri(KitParts.Repository).AbsolutePath + "/releases/download/v2.15.0/MaccyPlus-Setup.exe");
-        feed.Publish(feed.Cast(feed.Item(version: "2.15.0", slug: KitParts.Slug, url: setup.AbsoluteUri)));
+        var setup = feed.At(new Uri(KitParts.Repository).AbsolutePath + "/releases/download/v2.16.0/MaccyPlus-Setup.exe");
+        feed.Publish(feed.Cast(feed.Item(version: "2.16.0", slug: KitParts.Slug, url: setup.AbsoluteUri)));
 
         Ui.Run(() =>
         {
-            using var sample = new Sample(clips: false, rules: false, offeredUpdate: "2.15.0",
+            using var sample = new Sample(clips: false, rules: false, offeredUpdate: "2.16.0",
                 updateFeed: feed.At("/appcast.xml"), updateKey: feed.Key);
             var model = sample.Model;
             var kit = model.Kit;
@@ -39,7 +39,7 @@ public sealed class UpdateTests
             Assert.Null(model.UpdateBusyWith);
 
             model.OpenPopup();
-            Ui.ChooseMenu(model.TrayMenu(), "Install Update 2.15.0…");
+            Ui.ChooseMenu(model.TrayMenu(), "Install Update 2.16.0…");
             Assert.False(history.IsVisible);
             Ui.Until(() => Application.Current.Windows.OfType<PDWindow>().Any(w => w.Title == "MaccyPlus"),
                 "the offered update window");
@@ -51,7 +51,7 @@ public sealed class UpdateTests
             Ui.Until(() => kit.Updater.OfferedVersion is null, "the skipped version to go");
             model.OpenPopup();
             Assert.Contains("Check for Updates…", Ui.Words(history));
-            Assert.DoesNotContain("Install Update 2.15.0…", Ui.Words(history));
+            Assert.DoesNotContain("Install Update 2.16.0…", Ui.Words(history));
         });
     }
 }

@@ -148,7 +148,7 @@ public sealed class SettingsPagesTests
     {
         Ui.Run(() =>
         {
-            using var sample = new Sample(clips: false, rules: false, offeredUpdate: "2.15.0");
+            using var sample = new Sample(clips: false, rules: false, offeredUpdate: "2.16.0");
             sample.Model.Settings.Update(s => s with { PopupPosition = PopupPosition.LastPosition, ShowFooter = false });
             using var settings = new SettingsPages(sample.Model, pictureRelease: true);
             using var view = new HiddenView(settings.Pages, 1010, 870);
@@ -182,7 +182,7 @@ public sealed class SettingsPagesTests
     [Fact]
     public void UpdateChoiceAndOfferFollowTheUpdater() => Ui.Run(() =>
     {
-        using var sample = new Sample(clips: false, rules: false, offeredUpdate: "2.15.0");
+        using var sample = new Sample(clips: false, rules: false, offeredUpdate: "2.16.0");
         using var settings = new SettingsPages(sample.Model);
         using var view = new HiddenView(settings.Pages, 1010, 870);
         var group = Assert.Single(Ui.Parts<PDGroup>(settings.Pages), item => item.Title == "Updates");
@@ -195,7 +195,7 @@ public sealed class SettingsPagesTests
         ];
         Assert.True(rows.Zip(rows.Skip(1)).All(pair =>
             pair.First.TranslatePoint(new Point(), group).Y < pair.Second.TranslatePoint(new Point(), group).Y));
-        Assert.Contains("Version 2.15.0 is ready", Ui.Words(group));
+        Assert.Contains("Version 2.16.0 is ready", Ui.Words(group));
         Assert.Contains("A new version always shows in the tray menu and here.", Ui.Words(group));
 
         Ui.Select(group, popUp, "Never");
@@ -204,8 +204,8 @@ public sealed class SettingsPagesTests
         Ui.Pump();
         Assert.False(Ui.Find<ComboBox>(group, popUp).IsEnabled);
         Assert.Contains("The app looks for a new version only when you ask it to.", Ui.Words(group));
-        Assert.Contains("Version 2.15.0 is ready", Ui.Words(group));
-        Assert.Equal("Install Update 2.15.0…", sample.Model.Kit.UpdateEntry().Title);
+        Assert.Contains("Version 2.16.0 is ready", Ui.Words(group));
+        Assert.Equal("Install Update 2.16.0…", sample.Model.Kit.UpdateEntry().Title);
     });
 
     [Fact]

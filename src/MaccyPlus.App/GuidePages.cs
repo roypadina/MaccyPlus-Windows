@@ -47,7 +47,7 @@ internal static class GuidePages
             "The clipboard history pop-up shown in the MaccyPlus Guide.", () => History(search: true)) with { ShowInGuide = "history" },
         Page("update-notices", "Choose when updates appear",
             "Choose when updates appear in Settings › General. Drag the pop-up to move it. Use Later for a reminder.",
-            "The MaccyPlus tray menu with an update ready to install.", () => Menu("Install Update 2.15.0…")) with { Introduced = "NEXT" },
+            "The MaccyPlus tray menu with an update ready to install.", () => Menu("Install Update 2.16.0…")) with { Introduced = "2.15.0" },
     ];
 
     /// <summary>The guide's pages with the user's own keys. The guide asks for a page each time it shows one.</summary>

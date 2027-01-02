@@ -4,6 +4,8 @@ All notable changes to MaccyPlus for Windows. The format follows [Keep a Changel
 
 ## [Unreleased]
 
+## [2.15.0] - 2027-01-06
+
 ### Added
 
 - Choose when a pop-up tells you about a new version: when it is out, once a week or never. The tray menu and Settings always show it, with the changes of every version you missed.

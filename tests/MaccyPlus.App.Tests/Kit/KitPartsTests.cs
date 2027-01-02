@@ -59,7 +59,7 @@ public sealed class KitPartsTests
         var adoption = Assert.Single(GuidePages.News, page => page.Id == "guide");
         Assert.Equal("history", adoption.ShowInGuide);
         var updates = Assert.Single(GuidePages.News, page => page.Id == "update-notices");
-        Assert.Equal("NEXT", updates.Introduced);
+        Assert.Equal("2.15.0", updates.Introduced);
         Assert.Contains("Drag the pop-up to move it. Use Later for a reminder.", updates.Text);
         Assert.Empty(GuideRules.Check(GuidePages.Tour(sample.Model), GuidePages.News));
         Assert.Contains("## [2.14.1]", KitParts.Changelog);

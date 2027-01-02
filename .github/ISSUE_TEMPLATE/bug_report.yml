@@ -30,6 +30,6 @@ body:
     id: version
     attributes:
       label: MaccyPlus for Windows version and install method
-      placeholder: "2.14.1, built from source"
+      placeholder: "2.15.0, built from source"
     validations:
       required: true
